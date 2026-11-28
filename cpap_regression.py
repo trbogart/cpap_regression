@@ -63,12 +63,22 @@ class Regression:
             # Use safe_load to avoid executing arbitrary code from the file
             self.config = yaml.safe_load(file)
 
+        # defer logging until the date range (and log filename) is known
+        self.log_file = None
+        self.defer_logging = True
+        self.deferred_logs = []
+
         self.all_fields = [Field.from_config(field_config) for field_config in self.config['fields']]
-        self.enabled_fields = [field for field in self.all_fields if field.active]
-        self.y_fields = [field for field in self.enabled_fields if field.y_field]
-        self.x_fields = [field for field in self.enabled_fields if field.x_field]
-        self.multi_x_fields = [field for field in self.enabled_fields if field.multi_x_field]
-        self.multi_y_fields = [field for field in self.enabled_fields if field.multi_y_field]
+        self._set_enabled_fields([field for field in self.all_fields if field.active])
+
+        # EPAP = Pressure - EPR for CPAP, so EPR and EPAP together are collinear with Pressure
+        multi_x_keys = {field.key for field in self.multi_x_fields}
+        if 'EPR' in multi_x_keys and 'EPAP' in multi_x_keys:
+            self._error("'EPR' and 'EPAP' may not both be enabled with 'multi_x_field'")
+
+        # special case: EPAP is only useful if EPR is active (otherwise EPAP is redundant with Pressure)
+        if self._is_field_enabled('EPAP') and not self._is_field_enabled('EPR'):
+            self._disable_field('EPAP')
         self.num_days = None  # will be calculated later
 
         columns = {'Date', 'Pressure', 'Excl'}  # start with required fields
@@ -96,11 +106,16 @@ class Regression:
             else:
                 columns.add(field.key)
 
-        self.log_file = None
-        self.defer_logging = True
-        self.deferred_logs = []
         data_file = self.config['data_file']
         self._log(f'Reading data file {data_file}')
+
+        # EPAP may be calculated from Pressure and EPR if not in the CSV
+        self.calculate_epap = False
+        if 'EPAP' in columns and 'EPAP' not in pd.read_csv(data_file, nrows=0).columns:
+            self._log("'EPAP' not in data file, calculating from 'Pressure' and 'EPR'")
+            self.calculate_epap = True
+            columns.discard('EPAP')
+
         self.df = pd.read_csv(data_file, usecols=list(columns))
         self._check_no_data()
 
@@ -173,6 +188,8 @@ class Regression:
         # convert all remaining columns to numeric values, raising any error
         invalid_data = False
         for field in self.enabled_fields:
+            if field.key == 'EPAP' and self.calculate_epap:
+                continue  # calculated below from (validated) Pressure and EPR
             self.df[field.key] = pd.to_numeric(self.df[field.key], errors='coerce')
             isna = self.df[field.key].isna()
 
@@ -182,6 +199,10 @@ class Regression:
                 invalid_data = True
         if invalid_data:
             self._error()
+
+        if self.calculate_epap:
+            # uses the true (average) Pressure, before conversion to valid pressures
+            self.df['EPAP'] = self.df['Pressure'] - self.df['EPR']
 
         date_counts = self.df['Date'].value_counts()
         if date_counts.iloc[0] > 1:
@@ -232,6 +253,13 @@ class Regression:
         # strip outliers (if enabled)
         self._outliers()
 
+        # special case: EPAP requires at least 2 EPR values (otherwise EPAP is redundant with Pressure)
+        if self._is_field_enabled('EPAP'):
+            num_epr_values = self.df['EPR'].nunique()
+            if num_epr_values < 2:
+                self._log(f"Disabled 'EPAP': requires at least 2 'EPR' values (found {num_epr_values})")
+                self._disable_field('EPAP')
+
         if filter_config['min_pressure']:
             self.min_pressure: float = self._to_valid_pressure(filter_config['min_pressure'])
             if self.last_pressure is not None and self.last_pressure < self.min_pressure:
@@ -271,6 +299,19 @@ class Regression:
                 # noinspection PyTypeChecker
                 self.dropped_date: str = self.df.at[self.df.index[0], 'Date']
                 self.df_tomorrow = self.df.iloc[1:]
+
+    def _set_enabled_fields(self, enabled_fields: list[Field]):
+        self.enabled_fields = enabled_fields
+        self.y_fields = [field for field in self.enabled_fields if field.y_field]
+        self.x_fields = [field for field in self.enabled_fields if field.x_field]
+        self.multi_x_fields = [field for field in self.enabled_fields if field.multi_x_field]
+        self.multi_y_fields = [field for field in self.enabled_fields if field.multi_y_field]
+
+    def _is_field_enabled(self, key: str) -> bool:
+        return any(field.key == key for field in self.enabled_fields)
+
+    def _disable_field(self, key: str):
+        self._set_enabled_fields([field for field in self.enabled_fields if field.key != key])
 
     def _filter(self, filtered_df: DataFrame, desc: str):
         if len(filtered_df) != len(self.df):

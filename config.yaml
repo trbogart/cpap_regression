@@ -76,7 +76,7 @@ ard:
 # - y_field: true if used as a y field (will also be used for regularization unless multi_x_field is true)
 # - x_field: true if used as an x field for correlation and linear regression
 # - multi_x_field: true if used as an x field for regularization (e.g. ElasticNet)
-# - discrete: true if discrete field (box plot supported)
+# - discrete: true if discrete field (supports box plots)
 # - enabled: true to enable the field if y_field, x_field, and/or multi_x_field is set, false to always disable
 # - default: default value if not set
 fields:
@@ -177,22 +177,32 @@ fields:
     name: Weight
     multi_x_field: true
     optional: true
+    enabled: false
   - key: EPR
     x_field: true
-    multi_x_field: true
+    multi_x_field: true # may not include both EPR and EPAP as multi_x_fields, as it will cause unpredictable results
     default: 0
     discrete: true
+    enabled: false
+  - key: EPAP
+    # special case: only enabled if there is at least 2 EPR values
+    x_field: true
+    multi_x_field: false # may not include both EPR and EPAP as multi_x_fields, as it will cause unpredictable results
+    discrete: false # could be discrete for CPAP, but leaving continuous for future bilevel
   - key: EERS
     multi_x_field: true
     default: 0
     discrete: true
+    enabled: false
   - key: CC
     name: Cervical Collar
     multi_x_field: true
     default: 0
     discrete: true
+    enabled: false
   - key: VC
     name: V-Com
     multi_x_field: true
     default: 0
     discrete: true
+    enabled: false
