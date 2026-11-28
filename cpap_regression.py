@@ -178,9 +178,10 @@ class Regression:
         invalid_data = False
         for field in self.enabled_fields:
             self.df[field.key] = pd.to_numeric(self.df[field.key], errors='coerce')
+            isna = self.df[field.key].isna()
 
-            if not field.optional and self.df[field.key].isna().any():
-                invalid_dates = list(self.df[is_non_numeric]['Date'])
+            if not field.optional and isna.any():
+                invalid_dates = list(self.df[isna]['Date'])
                 self._log_dates(invalid_dates, 'Invalid data in', f"in column '{col}'")
                 invalid_data = True
         if invalid_data:
