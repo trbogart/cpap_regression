@@ -798,9 +798,8 @@ class Regression:
                 plt.scatter(x, y)
 
                 polyline = np.linspace(x.min(), x.max(), 100)
-                if plot_linear:
-                    # linear regression
-                    plt.plot(polyline, poly1(polyline), color='blue')
+                # linear regression
+                plt.plot(polyline, poly1(polyline), color='blue')
 
                 # quadratic regression
                 if plot_quadratic:

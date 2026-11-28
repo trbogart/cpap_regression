@@ -16,15 +16,15 @@ filter:
   max_days:  # optional maximum number of days to include (applied after min_date and max_date)
   min_date:  # optional min date in yyyy-mm-dd format
   max_date:  # optional max date in yyyy-mm-dd format
-  min_pressure: 6.8 # optional min Pressure (filters true values)
-  max_pressure: 8.0 # optional max Pressure (filters true values)
-  max_leak_rate: 4.0  # optional max AvgLR (L/min, overrides L exclusion code if non-zero)
+  min_pressure:  # optional min Pressure (filters true values)
+  max_pressure:  # optional max Pressure (filters true values)
+  max_leak_rate: 2.0  # optional max AvgLR (L/min, overrides L exclusion code if non-zero)
   min_usage: 6.0 # optional min Usage (hrs, overrides U exclusion code if non-zero)
   min_epr:  # minimum EPR (default 0, will ignore E exclusion code if non-zero)
   max_epr:  # maximum EPR (default 0, -1 includes all, will ignore E exclusion code if non-zero)
   min_eers:  # minimum EERS (default 0, will ignore R exclusion code if non-zero)
   max_eers:  # maximum EERS (default 0, -1 includes all, will ignore R exclusion code if non-zero)
-  allow_apap: true # optional, true to allow APAP values (ignores A exclusion code)
+  allow_apap:  # optional, true to allow APAP values (ignores A exclusion code)
   allow_vcom:  # optional, true to ignore V-Com exclusion (ignores V exclusion code)
 pressure_counts:
   enabled: false # true to show a breakdown of dates for each pressure
@@ -59,14 +59,14 @@ plot:
   min_r2: 0.2 # optional min R² score (either linear or quadratic) to display graphs
   save: false # save plots
 elastic_net:
-  enabled: true # true to enable ElasticNet regression using multi_x_field
+  enabled: false # true to enable ElasticNet regression using multi_x_field
   alpha: 0.2 # alpha for ElasticNet regression
   l1_ratio: 1.0 # l1_ratio for ElasticNet regression
 bayesian_ridge:
   enabled: false # perform BayesianRidge regression using multi_x_field
   min_weight: 0.2 # optional minimum BayesianRidge weight to print (default 0)
 ard:
-  enabled: true # perform ARD Bayesian regression using multi_x_field
+  enabled: false # perform ARD Bayesian regression using multi_x_field
   min_weight: 0.2 # optional minimum ARD weight to print (default 0)
 # fields
 # - key: key in CSV
