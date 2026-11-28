@@ -178,18 +178,17 @@ fields:
     multi_x_field: true
     optional: true
     enabled: false
-  - key: EPR
+  - key: EPR # nights with EPR ignored by default, but see min_epr and max_epr
     x_field: true
     multi_x_field: true # may not include both EPR and EPAP as multi_x_fields, as it will cause unpredictable results
     default: 0
     discrete: true
     enabled: false
-  - key: EPAP
-    # special case: only enabled if there is at least 2 EPR values
+  - key: EPAP # EPAP is ignored if EPR is ignored (the default) or if there aren't at least 2 EPR values
     x_field: true
     multi_x_field: false # may not include both EPR and EPAP as multi_x_fields, as it will cause unpredictable results
-    discrete: false # could be discrete for CPAP, but leaving continuous for future bilevel
-  - key: EERS
+    discrete: false # could be discrete for CPAP, but leaving continuous for future bilevel support
+  - key: EERS # nights with EERS ignored by default, but see min_eers and max_eers
     multi_x_field: true
     default: 0
     discrete: true
@@ -200,7 +199,7 @@ fields:
     default: 0
     discrete: true
     enabled: false
-  - key: VC
+  - key: VC # nights with V-Com ignored by default, see allow_vcom
     name: V-Com
     multi_x_field: true
     default: 0
