@@ -71,7 +71,7 @@ class Regression:
         self.multi_y_fields = [field for field in self.enabled_fields if field.multi_y_field]
         self.num_days = None  # will be calculated later
 
-        columns = {'Date', 'Pressure', 'Excl'} # start with required fields
+        columns = {'Date', 'Pressure', 'Excl'}  # start with required fields
         filter_config = self.config['filter']
         if filter_config.get('max_leak_rate') is not None:
             columns.add('AvgLR')
