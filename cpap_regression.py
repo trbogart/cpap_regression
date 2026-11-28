@@ -239,7 +239,6 @@ class Regression:
                           f"({self._pressure_string(self.min_pressure)})")
                 self.last_pressure = None
         elif self.last_pressure:
-            # noinspection PyTypeChecker
             self.min_pressure: float = min(self.last_pressure, self.df['Pressure'].min())
         else:
             self.min_pressure: float = self.df['Pressure'].min()
@@ -250,7 +249,6 @@ class Regression:
                           f"({self._pressure_string(self.max_pressure)})")
                 self.last_pressure = None
         elif self.last_pressure:
-            # noinspection PyTypeChecker
             self.max_pressure: float = max(self.last_pressure, self.df['Pressure'].max())
         else:
             self.max_pressure: float = self.df['Pressure'].max()
@@ -300,7 +298,6 @@ class Regression:
         if len(self.df) == 0:
             self._error('No data')
 
-    # noinspection PyStringConversionWithoutDunderMethod
     def run(self):
         date_string = f'{self.df.at[self.df.index[0], 'Date']} and {self.df.at[self.df.index[-1], 'Date']}'
         self._log()
@@ -335,7 +332,6 @@ class Regression:
             self._log(f'{prefix}Mean Pressure: {self._mean_pressure_string(avg_pressure)}')
 
             if self.config['pressure_counts']['pressure_date_correlation'] and self.df['Pressure'].nunique() > 1:
-                # noinspection PyTypeChecker
                 correl: float = np.corrcoef(df['Pressure'], df['Day'])[0, 1]
                 self._log(
                     f'{prefix}Correlation between Pressure and Date: {self._get_correlation_string(correl)}')
@@ -461,7 +457,6 @@ class Regression:
 
     def _print_next_pressure(self, next_pressure: float | None):
         if next_pressure is not None:
-            # noinspection PyTypeChecker,PyUnresolvedReferences
             tomorrow = (self.max_date_time + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
             next_str = self._pressure_string(next_pressure)
             if self.last_pressure is None:
@@ -488,7 +483,7 @@ class Regression:
     def _pressure_string(self, pressure: float) -> str:
         return f'{pressure:.{self.pressure_decimals}f}'
 
-    # noinspection PyTypeChecker,PyPackages
+    # noinspection PyTypeChecker
     def _filter_dates(self) -> tuple[DatetimeIndex, DatetimeIndex, int]:
         # data already sorted by DateTime, so start with first and last dates
         min_date_time = self.df['DateTime'].iloc[0]
@@ -813,7 +808,6 @@ class Regression:
 
                     # plot minima or maxima of quadratic regression, if in domain
                     x_extrema = -b / (2 * a)
-                    # noinspection PyUnresolvedReferences
                     if x.min() <= x_extrema <= x.max():
                         plt.axvline(x_extrema, color='red', linestyle='--', linewidth=1)
 
