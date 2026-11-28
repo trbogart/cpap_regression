@@ -60,7 +60,7 @@ plot:
   min_r2: 0.2 # optional min R² score (either linear or quadratic) to display graphs
   save: false # save plots
 elastic_net:
-  enabled: false # true to enable ElasticNet regression using multi_x_field
+  enabled: true # true to enable ElasticNet regression using multi_x_field
   alpha: 0.2 # alpha for ElasticNet regression
   l1_ratio: 1.0 # l1_ratio for ElasticNet regression
 bayesian_ridge:
