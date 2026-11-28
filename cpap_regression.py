@@ -226,10 +226,10 @@ class Regression:
 
         # TODO change how pressure works
         # - Pressure field from CSV is the average pressure
-        # - Valid pressures are defined by valid_pressures config: offset plus an integer multiple of size
+        # - Pressure buckets are defined by pressure_buckets config: offset plus an integer multiple of size
         # - Filtering from min_pressure and max_pressure config will be done on the true values
         # - Convert pressures to the nearest valid pressure after filtering
-        # - Fields such as min_pressure, max_pressure, last_pressure, and pressure_counts refer to valid pressures
+        # - Fields such as min_pressure, max_pressure, last_pressure, and pressure_counts should be pressure buckets
         # - Remove pressure_transform (same behavior can be accomplished by changing valid_pressures size)
 
         if filter_config['min_pressure']:

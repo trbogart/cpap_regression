@@ -2,9 +2,9 @@ data_file: cpap.csv # CSV file
 tag: # optional tag for saved files
 save_logs: false # save logs (unless stats are disabled)
 seed: 42 # random seed
-valid_pressures:
+pressure_buckets:
   offset: 0.0
-  bucket_size: 0.2
+  size: 0.2
 stats:
   enabled: true # false to disable all stats and log file
 outliers:
