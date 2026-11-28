@@ -77,7 +77,6 @@ class Regression:
             columns.add('AvgLR')
         if filter_config.get('min_usage') is not None:
             columns.add('Usage')
-        calculate_spo2_drop = False
 
         gi_normal = {
             'GI Sk': 0.3,
@@ -144,23 +143,25 @@ class Regression:
 
         self.tags = [self.config['tag']] if self.config['tag'] else []
 
-        # ignore exclusion codes handled by explicit filter
-        if filter_config['max_leak_rate']:
-            self.df['Excl'] = self.df['Excl'].str.replace('L', '', regex=False)
-        if filter_config['min_usage']:
-            self.df['Excl'] = self.df['Excl'].str.replace('U', '', regex=False)
-        if filter_config['min_epr'] or filter_config['max_epr']:
-            self.df['Excl'] = self.df['Excl'].str.replace('E', '', regex=False)
-        if filter_config['min_eers'] or filter_config['max_eers']:
-            self.df['Excl'] = self.df['Excl'].str.replace('R', '', regex=False)
-        if filter_config['allow_vcom']:
-            self.df['Excl'] = self.df['Excl'].str.replace('V', '', regex=False)
-        if filter_config['allow_apap']:
-            self.df['Excl'] = self.df['Excl'].str.replace('A', '', regex=False)
+        if isinstance(self.df['Excl'].dtype, pd.StringDtype):
+            # ignore exclusion codes handled by explicit filter
+            if filter_config['max_leak_rate']:
+                self.df['Excl'] = self.df['Excl'].str.replace('L', '', regex=False)
+            if filter_config['min_usage']:
+                self.df['Excl'] = self.df['Excl'].str.replace('U', '', regex=False)
+            if filter_config['min_epr'] or filter_config['max_epr']:
+                self.df['Excl'] = self.df['Excl'].str.replace('E', '', regex=False)
+            if filter_config['min_eers'] or filter_config['max_eers']:
+                self.df['Excl'] = self.df['Excl'].str.replace('R', '', regex=False)
+            # ignore other exclusion codes
+            if filter_config['allow_vcom']:
+                self.df['Excl'] = self.df['Excl'].str.replace('V', '', regex=False)
+            if filter_config['allow_apap']:
+                self.df['Excl'] = self.df['Excl'].str.replace('A', '', regex=False)
 
-        # drop rows with exclusion set (ignoring exclusions handled by explicit filter)
-        filtered_df = self.df[self.df['Excl'].isna() | self.df['Excl'].str.strip().eq('')]
-        self._filter(filtered_df, "with 'Excl'")
+            # drop rows with exclusion set (ignoring exclusions handled by explicit filter)
+            filtered_df = self.df[self.df['Excl'].isna() | self.df['Excl'].str.strip().eq('')]
+            self._filter(filtered_df, "with 'Excl'")
 
         # drop Excl, no longer needed
         self.df.drop(columns='Excl', inplace=True)
@@ -186,14 +187,6 @@ class Regression:
         if date_counts.iloc[0] > 1:
             self._error(f'Duplicate Date: {date_counts.index[0]}')
 
-        pressure_transform: dict[float, float] = self.config['pressure_transform']
-        if pressure_transform:
-            pressure_counts = self.df['Pressure'].value_counts()
-            for pressure in pressure_transform.keys():
-                if pressure_counts.get(pressure, 0) == 0:
-                    self._log(f"Config 'pressure_transform[{pressure:.1f}]' has no effect")
-            self.df['Pressure'] = self.df['Pressure'].replace(pressure_transform)
-
         # convert time fields from H:MM to float hours
         # noinspection PyTypeChecker,PyUnresolvedReferences
         def convert_time(key):
@@ -205,13 +198,25 @@ class Regression:
         convert_time('REM')
         convert_time('Deep')
 
+        # Pressure from the CSV is the (true) average pressure. Valid pressures are pressure_buckets offset plus an
+        # integer multiple of size. Filtering uses true values; afterward pressures are converted to the nearest
+        # valid pressure, and min_pressure, max_pressure, last_pressure, etc. are all valid pressures.
+        buckets_config = self.config.get('pressure_buckets') or {}
+        self.pressure_offset: float = buckets_config.get('offset') or 0.0
+        self.pressure_size: float = buckets_config.get('size') or 0.2
+        if self.pressure_size <= 0:
+            self._error(f"Invalid 'pressure_buckets' size: {self.pressure_size}")
+        # display enough decimals to distinguish valid pressures (at least 1)
+        self.pressure_decimals = max(1, *(len(f'{v:g}'.partition('.')[2])
+                                          for v in (self.pressure_offset, self.pressure_size)))
+
         # calculated fields
         # get last pressure before config filtering so next pressure logic will work correctly
         self.last_pressure: float | None = None
         if self.config['next_pressure']['enabled']:
-            self.last_pressure = self.df['Pressure'].iloc[-1]
+            self.last_pressure = self._to_valid_pressure(self.df['Pressure'].iloc[-1])
 
-        # filter by config
+        # filter by config (Pressure filters apply to true values)
         self._filter_config('Pressure', 'min_pressure')
         self._filter_config('Pressure', 'max_pressure')
         self._filter_config('EPR', 'min_epr')
@@ -221,23 +226,17 @@ class Regression:
         self._filter_config('AvgLR', 'max_leak_rate')
         self._filter_config('Usage', 'min_usage')
 
+        # convert to valid pressures after filtering
+        self.df['Pressure'] = self._to_valid_pressure(self.df['Pressure'])
+
         # strip outliers (if enabled)
         self._outliers()
 
-        # TODO change how pressure works
-        # - Pressure field from CSV is the average pressure
-        # - Pressure buckets are defined by pressure_buckets config: offset plus an integer multiple of size
-        # - Filtering from min_pressure and max_pressure config will be done on the true values
-        # - Convert pressures to the nearest valid pressure after filtering
-        # - Fields such as min_pressure, max_pressure, last_pressure, and pressure_counts should be pressure buckets
-        # - Remove pressure_transform (same behavior can be accomplished by changing valid_pressures size)
-
         if filter_config['min_pressure']:
-            self.min_pressure: float = filter_config['min_pressure']
-            if not self._is_pressure_valid(self.min_pressure):
-                self._error(f"Invalid 'min_pressure': {self.min_pressure:.1f}")
+            self.min_pressure: float = self._to_valid_pressure(filter_config['min_pressure'])
             if self.last_pressure is not None and self.last_pressure < self.min_pressure:
-                self._log(f"Last pressure ({self.last_pressure:.1f}) below 'min_pressure' ({self.min_pressure:.1f})")
+                self._log(f"Last pressure ({self._pressure_string(self.last_pressure)}) below 'min_pressure' "
+                          f"({self._pressure_string(self.min_pressure)})")
                 self.last_pressure = None
         elif self.last_pressure:
             # noinspection PyTypeChecker
@@ -245,11 +244,10 @@ class Regression:
         else:
             self.min_pressure: float = self.df['Pressure'].min()
         if filter_config['max_pressure']:
-            self.max_pressure: float = filter_config['max_pressure']
-            if not self._is_pressure_valid(self.max_pressure):
-                self._error(f"Invalid 'max_pressure': {self.max_pressure:.1f}")
+            self.max_pressure: float = self._to_valid_pressure(filter_config['max_pressure'])
             if self.last_pressure is not None and self.last_pressure > self.max_pressure:
-                self._log(f"Last pressure ({self.last_pressure:.1f}) above 'max_pressure' ({self.max_pressure:.1f})")
+                self._log(f"Last pressure ({self._pressure_string(self.last_pressure)}) above 'max_pressure' "
+                          f"({self._pressure_string(self.max_pressure)})")
                 self.last_pressure = None
         elif self.last_pressure:
             # noinspection PyTypeChecker
@@ -257,13 +255,9 @@ class Regression:
         else:
             self.max_pressure: float = self.df['Pressure'].max()
 
-        self.valid_pressures = [p / 5 for p in range(int(round(self.min_pressure * 5)),
-                                                     int(round(self.max_pressure * 5)) + 1)]
-        if pressure_transform:
-            pressures = [pressure_transform.get(pressure, pressure) for pressure in self.valid_pressures]
-            self.valid_pressures = list(dict.fromkeys(pressures))
-
-        num_pressures = len(self.valid_pressures)
+        num_pressures = int(round((self.max_pressure - self.min_pressure) / self.pressure_size)) + 1
+        self.valid_pressures = [self._to_valid_pressure(self.min_pressure + i * self.pressure_size)
+                                for i in range(num_pressures)]
 
         self.center_pressure = (self.min_pressure + self.max_pressure) / 2
 
@@ -360,11 +354,12 @@ class Regression:
                 else:
                     dates_str = dates
 
-                self._log(f'- {pressure:.1f} ({len(dates)} count): {', '.join(dates_str)}')
+                self._log(f'- {self._pressure_string(pressure)} ({len(dates)} count): {', '.join(dates_str)}')
 
             print_summary(self.df)
         elif self.dropped_pressure is not None:
-            self._log(f'Will drop {self.dropped_date} (Pressure {self.dropped_pressure:.1f}) tomorrow')
+            self._log(f'Will drop {self.dropped_date} '
+                      f'(Pressure {self._pressure_string(self.dropped_pressure)}) tomorrow')
             print_summary(self.df_tomorrow, '- ')
         else:
             self._log('Will not drop a row tomorrow')
@@ -372,9 +367,9 @@ class Regression:
     def _mean_pressure_string(self, avg_pressure: float) -> str:
         center_diff = avg_pressure - self.center_pressure
         if center_diff >= 0:
-            suffix = f' ({center_diff :.3f} above center: {self.center_pressure:.1f})'
+            suffix = f' ({center_diff :.3f} above center: {self._pressure_string(self.center_pressure)})'
         else:
-            suffix = f' ({-center_diff:.3f} below center: {self.center_pressure:.1f})'
+            suffix = f' ({-center_diff:.3f} below center: {self._pressure_string(self.center_pressure)})'
 
         return f'{avg_pressure:.3f}{suffix}'
 
@@ -413,11 +408,12 @@ class Regression:
             best_score = float('-inf')
 
         # pressure that will make mean pressure equal to center pressure
-        target_pressure = round(self.center_pressure * (len(df) + 1) - df['Pressure'].sum(), 1)
+        target_pressure = self._to_valid_pressure(self.center_pressure * (len(df) + 1) - df['Pressure'].sum())
 
         if self.config['next_pressure']['verbose']:
             self._log(
-                f'\nPressure that would move mean Pressure to center ({self.center_pressure:.1f}): {target_pressure:.1f}')
+                f'\nPressure that would move mean Pressure to center '
+                f'({self._pressure_string(self.center_pressure)}): {self._pressure_string(target_pressure)}')
             self._log(f'Next pressure scores (choose lowest):')
 
         last_pressure_boost = self.config['next_pressure']['last_pressure_boost']
@@ -452,7 +448,7 @@ class Regression:
 
             score = pressure_count + random_adjustment + center_distance - pressure_boost
             if self.config['next_pressure']['verbose']:
-                self._log(f'- {pressure:3.1f}: {score:5.2f} = '
+                self._log(f'- {self._pressure_string(pressure)}: {score:5.2f} = '
                           f'{pressure_count:2d} count '
                           f'{random_adjustment:+.2f} random '
                           f'{center_distance:+g} center '
@@ -467,19 +463,30 @@ class Regression:
         if next_pressure is not None:
             # noinspection PyTypeChecker,PyUnresolvedReferences
             tomorrow = (self.max_date_time + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
+            next_str = self._pressure_string(next_pressure)
             if self.last_pressure is None:
-                self._log(f'\nSet Pressure to {next_pressure:.1f} for {tomorrow}')
-            elif next_pressure < self.last_pressure:
-                self._log(f'\nDecrease Pressure from {self.last_pressure:.1f} to {next_pressure:.1f} for {tomorrow}')
-            elif next_pressure > self.last_pressure:
-                self._log(f'\nIncrease Pressure from {self.last_pressure:.1f} to {next_pressure:.1f} for {tomorrow}')
+                self._log(f'\nSet Pressure to {next_str} for {tomorrow}')
             else:
-                self._log(f'\nLeave Pressure at {next_pressure:.1f} for {tomorrow}')
+                last_str = self._pressure_string(self.last_pressure)
+                if next_pressure < self.last_pressure:
+                    self._log(f'\nDecrease Pressure from {last_str} to {next_str} for {tomorrow}')
+                elif next_pressure > self.last_pressure:
+                    self._log(f'\nIncrease Pressure from {last_str} to {next_str} for {tomorrow}')
+                else:
+                    self._log(f'\nLeave Pressure at {next_str} for {tomorrow}')
 
-    @staticmethod
-    def _is_pressure_valid(pressure: float) -> bool:
-        scaled = pressure * 5
-        return round(scaled) == scaled
+    def _to_valid_pressure(self, pressure):
+        """
+        Convert a pressure (scalar or Series) to the nearest valid pressure (offset plus an integer multiple of
+        size). Ties round up; the small epsilon keeps float error (e.g. 7.3 / 0.2 = 36.4999...) from deciding ties.
+        The result is rounded so equal buckets compare equal.
+        """
+        steps = np.floor((pressure - self.pressure_offset) / self.pressure_size + 0.5 + 1e-9)
+        valid = np.round(self.pressure_offset + steps * self.pressure_size, 6)
+        return valid if isinstance(valid, pd.Series) else float(valid)
+
+    def _pressure_string(self, pressure: float) -> str:
+        return f'{pressure:.{self.pressure_decimals}f}'
 
     # noinspection PyTypeChecker,PyPackages
     def _filter_dates(self) -> tuple[DatetimeIndex, DatetimeIndex, int]:
