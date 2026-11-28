@@ -14,23 +14,29 @@ filter:
   max_days:  # optional maximum number of days to include (applied after min_date and max_date)
   min_date:  # optional min date in yyyy-mm-dd format
   max_date:  # optional max date in yyyy-mm-dd format
-  min_pressure: 7.0 # optional min Pressure
-  max_pressure: 7.6 # optional max Pressure
-  max_leak_rate: 4.0  # optional max AvgLR
-  min_usage: 6.0 # optional min Usage (hrs)
-  min_sleep_efficiency:  # optional min ratio between Sleep and Usage
-  allow_vcom: true # optional to ignore V Exclusion
-pressure_transform: # use to combine pressure with another pressure (applied before filters)
+  min_pressure: 6.8 # optional min Pressure
+  max_pressure: 8.0 # optional max Pressure
+  max_leak_rate: 4.0  # optional max AvgLR (L/min, will override L exclusion code if non-zero)
+  min_usage: 6.0 # optional min Usage (hrs, will override U exclusion code if non-zero)
+  allow_vcom: 1 # optional, non-zero to ignore V-Com exclusion (V exclusion code)
+  min_epr:  # minimum EPR (default 0, will ignore E exclusion code if non-zero)
+  max_epr:  # maximum EPR (default 0, -1 includes all, will ignore E exclusion code if non-zero)
+  min_eers:  # minimum EERS (default 0, will ignore R exclusion code if non-zero)
+  max_eers:  # maximum EERS (default 0, -1 includes all, will ignore R exclusion code if non-zero)
+pressure_transform: # use to combine pressures (applied before filters)
+  7.0: 6.8
+  7.4: 7.2
+  7.8: 7.6
 pressure_counts:
   enabled: false # true to show a breakdown of dates for each pressure
   max_dates: 6 # optional maximum number of dates displayed for each pressure
   pressure_date_correlation: true # true to display pressure/date correlation
 next_pressure:
-  enabled: false # true to enable recommending next pressure (choose lowest adjusted pressure count)
-  last_pressure_boost: 2 # optional boost for last pressure (positive number reduces adjusted count)
+  enabled: true # true to enable recommending next pressure (choose the lowest adjusted pressure count)
+  last_pressure_boost: 1 # optional boost for most recent pressure (positive number reduces adjusted count, making it more likely to be selected)
   random_sigma: 0.2 # optional sigma used to randomly adjust counts (low value for tie-breaker, larger value for more randomization)
   pressure_boosts: # dictionary of pressure boosts (positive number reduces adjusted count)
-  center_weight: 1 # optional multiplier applied to distance from pressure that will center mean
+  center_weight:  # optional multiplier applied to distance from pressure that will center mean
   verbose: true
 all_correlations:
   enabled: false # true to run correlations between all enabled fields
@@ -54,11 +60,11 @@ plot:
   min_r2: 0.2 # optional min R² score (either linear or quadratic) to display graphs
   save: false # save plots
 elastic_net:
-  enabled: true # true to enable ElasticNet regression using multi_x_field
+  enabled: false # true to enable ElasticNet regression using multi_x_field
   alpha: 0.2 # alpha for ElasticNet regression
   l1_ratio: 1.0 # l1_ratio for ElasticNet regression
 bayesian_ridge:
-  enabled: false # perform BayesianRidge regression using multi_x_field
+  enabled: true # perform BayesianRidge regression using multi_x_field
   min_weight: 0.2 # optional minimum BayesianRidge weight to print (default 0)
 ard:
   enabled: true # perform ARD Bayesian regression using multi_x_field
@@ -75,17 +81,27 @@ linear_partial_dependence:
 # - x_field: true if used as an x field for correlation and linear regression
 # - multi_x_field: true if used as an x field for regularization (e.g. ElasticNet)
 # - discrete: true if discrete field (box plot supported)
+# - enabled: true to enable the field if y_field, x_field, and/or multi_x_field is set, false to always disable
 # - default: default value if not set
 fields:
-  - key: BDI # Oura
-    name: Breathing Disruption Index
+  - key: CAI
     y_field: true
     plot: true
+  - key: IFL
+    title: IFL Symptom Risk %
+    y_field: true
+    plot: true
+    # https://airwaylab.app/glossary/flow-limitation
+    # Partial narrowing of the upper airway during inspiration that restricts airflow without complete collapse.
+  - key: GI FT # Glasgow Index - Flat Top
+    name: GI Flat Top
+    y_field: true
   - key: GI TH # Glasgow Index - Top Heavy
     name: GI Top Heavy
     y_field: true
     # Quantifies how much of the breath's tidal volume is delivered in the first half of inspiration versus the second
-    # half. Top-heavy breaths indicate early flow limitation onset. (Computed but excluded from overall score.)
+    # half. Top-heavy breaths indicate early flow limitation onset.
+    # Heavily correlated with GI FT, but more sensitive
   - key: GI VA # Glasgow Index - Variable Amplitude
     name: GI Var Amp
     y_field: true
@@ -120,15 +136,42 @@ fields:
   - key: 95%FL # 95%ile Flow Limitation (0-1, CPAP)
     name: 95% Flow Limitation
     y_field: false
+  - key: AmpCV
+    name: Amplitude CV
+    y_field: true
+    plot: true
+  - key: BFR
+    name: Brief Flow Reduction
+    y_field: true
+    plot: true
+  - key: PC
+    name: Pulse Change / hour
+    y_field: true
+    plot: true
+    optional: true # requires oximetry, not present all nights
+  - key: SD
+    name: SpO2 Drop / hour
+    y_field: true
+    plot: true
+    optional: true # requires oximetry, not present all nights
+  - key: Reg
+    name: Regularity
+    y_field: true
+    plot: true
+  - key: Period
+    name: Periodicity
+    y_field: true
+    plot: true
+  - key: RPI
+    name: Restless Periods / hour
+    y_field: true
+    plot: true
   - key: AvgLR # Average leak rage (L/min, CPAP)
     name: Average Leak Rate
     plot: false
-    x_field: true
-    y_field: true
     multi_x_field: true
   - key: Day # numeric day
     plot: false
-    x_field: false
     multi_x_field: true
   - key: Pressure # Pressure
     plot: true
@@ -137,9 +180,20 @@ fields:
     multi_x_field: true
   - key: Wt # Weekly rolling weight
     name: Weight
-    plot: false
-    x_field: false
     multi_x_field: true
-  - key: AmpCV # Amplitude CV
-    y_field: true
-    plot: true
+    optional: true
+  - key: EPR
+    x_field: true
+    multi_x_field: true
+    default: 0
+  - key: EERS
+    multi_x_field: true
+    default: 0
+  - key: CC
+    name: Cervical Collar
+    multi_x_field: true
+    default: 0
+  - key: VC
+    name: V-Com
+    multi_x_field: true
+    default: 0

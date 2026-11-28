@@ -29,11 +29,13 @@ class Field:
     x_field: bool
     multi_x_field: bool
     discrete: bool
+    enabled: bool
+    optional: bool
     default: float | None
 
     @property
-    def enabled(self) -> bool:
-        return self.y_field or self.x_field or self.multi_x_field
+    def active(self) -> bool:
+        return self.enabled and (self.y_field or self.x_field or self.multi_x_field)
 
     @property
     def multi_y_field(self) -> bool:
@@ -49,8 +51,10 @@ class Field:
         x_field = field_config['x_field'] if 'x_field' in field_config else False
         multi_x_field = field_config['multi_x_field'] if 'multi_x_field' in field_config else False
         discrete = field_config['discrete'] if 'discrete' in field_config else False
+        enabled = field_config['enabled'] if 'enabled' in field_config else True
+        optional = field_config['optional'] if 'optional' in field_config else False
         default = field_config['default'] if 'default' in field_config else None
-        return cls(key, name, title, plot, y_field, x_field, multi_x_field, discrete, default, )
+        return cls(key, name, title, plot, y_field, x_field, multi_x_field, discrete, enabled, optional, default, )
 
 
 class Regression:
@@ -60,7 +64,7 @@ class Regression:
             self.config = yaml.safe_load(file)
 
         self.all_fields = [Field.from_config(field_config) for field_config in self.config['fields']]
-        self.enabled_fields = [field for field in self.all_fields if field.enabled]
+        self.enabled_fields = [field for field in self.all_fields if field.active]
         self.y_fields = [field for field in self.enabled_fields if field.y_field]
         self.x_fields = [field for field in self.enabled_fields if field.x_field]
         self.multi_x_fields = [field for field in self.enabled_fields if field.multi_x_field]
@@ -73,8 +77,6 @@ class Regression:
             columns.add('AvgLR')
         if filter_config.get('min_usage') is not None:
             columns.add('Usage')
-        if filter_config.get('min_sleep_efficiency') is not None:
-            columns.add('SE%')
         calculate_spo2_drop = False
 
         gi_normal = {
@@ -150,15 +152,16 @@ class Regression:
 
         # ignore exclusion codes handled by explicit filter
         if isinstance(self.df['Excl'].dtype, pd.StringDtype):
-            if self.config['filter']['max_leak_rate']:
+            if filter_config['max_leak_rate']:
                 self.df['Excl'] = self.df['Excl'].str.replace('L', '', regex=False)
-            if self.config['filter']['min_usage']:
+            if filter_config['min_usage']:
                 self.df['Excl'] = self.df['Excl'].str.replace('U', '', regex=False)
-            if self.config['filter']['min_sleep_efficiency']:
-                self.df['Excl'] = self.df['Excl'].str.replace('E', '', regex=False)
-            if self.config['filter']['allow_vcom']:
+            if filter_config['allow_vcom']:
                 self.df['Excl'] = self.df['Excl'].str.replace('V', '', regex=False)
-
+            if filter_config['min_epr'] or filter_config['max_epr']:
+                self.df['Excl'] = self.df['Excl'].str.replace('E', '', regex=False)
+            if filter_config['min_eers'] or filter_config['max_eers']:
+                self.df['Excl'] = self.df['Excl'].str.replace('R', '', regex=False)
 
             # drop rows with exclusion set (ignoring exclusions handled by explicit filter)
             filtered_df = self.df[self.df['Excl'].isna() | self.df['Excl'].str.strip().eq('')]
@@ -172,8 +175,16 @@ class Regression:
         self._filter(filtered_df, "with non-numeric 'Pressure'")
 
         # convert all remaining columns to numeric values, raising any error
-        numeric_cols = [field.key for field in self.enabled_fields]
-        self.df[numeric_cols] = self.df[numeric_cols].apply(pd.to_numeric)
+        invalid_data = False
+        for field in self.enabled_fields:
+            self.df[field.key] = pd.to_numeric(self.df[field.key], errors='coerce')
+
+            if not field.optional and self.df[field.key].isna().any():
+                invalid_dates = list(self.df[is_non_numeric]['Date'])
+                self._log_dates(invalid_dates, 'Invalid data in', f"in column '{col}'")
+                invalid_data = True
+        if invalid_data:
+            self._error()
 
         date_counts = self.df['Date'].value_counts()
         if date_counts.iloc[0] > 1:
@@ -207,20 +218,12 @@ class Regression:
         # filter by config
         self._filter_config('Pressure', 'min_pressure')
         self._filter_config('Pressure', 'max_pressure')
+        self._filter_config('EPR', 'min_epr')
+        self._filter_config('EPR', 'max_epr')
+        self._filter_config('EERS', 'min_eers')
+        self._filter_config('EERS', 'max_eers')
         self._filter_config('AvgLR', 'max_leak_rate')
         self._filter_config('Usage', 'min_usage')
-        self._filter_config('SE%', 'min_sleep_efficiency')
-
-        invalid_data = False
-        for col in self.df.columns:
-            if col != 'Date':
-                is_non_numeric = pd.to_numeric(self.df[col], errors='coerce').isna()
-                if is_non_numeric.any():
-                    invalid_data = True
-                    invalid_dates = list(self.df[is_non_numeric]['Date'])
-                    self._log_dates(invalid_dates, 'Invalid data in', f"in column '{col}'")
-        if invalid_data:
-            self._error()
 
         if calculate_spo2_drop:
             self.df['SpO2 Drop'] = 100 - self.df['SpO2']
@@ -291,7 +294,7 @@ class Regression:
         self.dropped_date: DatetimeIndex | None = None
         self.dropped_pressure: float | None = None
         self.df_tomorrow = self.df
-        if self.config['filter']['max_days'] and self.num_days == self.config['filter']['max_days']:
+        if filter_config['max_days'] and self.num_days == filter_config['max_days']:
             # at maximum number of days, but first day may be missing or invalid
             # note: can't just check self.min_date_time first because it can also be set by min_date config
             if self.df.at[self.df.index[0], 'DateTime'] == self.min_date_time:
@@ -597,7 +600,10 @@ class Regression:
     def _filter_config(self, field_name: str, config_key: str):
         threshold = self.config['filter'][config_key]
         if threshold is not None:
-            if config_key.startswith('min_'):
+            if threshold < 0:
+                # ignore negative filters
+                filtered_df = self.df
+            elif config_key.startswith('min_'):
                 filtered_df = self.df[self.df[field_name] >= threshold]
             elif config_key.startswith('max_'):
                 filtered_df = self.df[self.df[field_name] <= threshold]
@@ -740,8 +746,10 @@ class Regression:
     # return correlation, linear R2 score, and quadratic R2 score
     def _linear_quadratic_field(self, y_field: Field, x_field: Field) -> tuple[
         float, float, float]:
-        x = self.df[x_field.key]
         y = self.df[y_field.key]
+        notna = y.notna()
+        y = y[notna]
+        x = self.df[x_field.key][notna]
 
         r = np.corrcoef(x, y)[0, 1]
 
