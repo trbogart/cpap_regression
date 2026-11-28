@@ -12,8 +12,7 @@ import seaborn as sns
 import yaml
 from numpy.polynomial.polynomial import Polynomial
 from pandas import DatetimeIndex, DataFrame
-from sklearn.inspection import PartialDependenceDisplay
-from sklearn.linear_model import ARDRegression, BayesianRidge, SGDRegressor, LinearRegression
+from sklearn.linear_model import ARDRegression, BayesianRidge, SGDRegressor
 from sklearn.metrics import r2_score
 from sklearn.preprocessing import StandardScaler
 
@@ -356,9 +355,6 @@ class Regression:
             # ARD Regression to regularize multi_x_fields
             self._ard()
 
-            # Linear partial dependence
-            self._linear_partial_dependence()
-
     def _pressure_counts(self):
         def print_summary(df, prefix: str = ''):
             avg_pressure = df['Pressure'].mean()
@@ -592,7 +588,6 @@ class Regression:
                     filtered_dates = dates[outlier_columns]
                     self._log(f'- {count} rows with outlier {y_field.key}: {', '.join(filtered_dates)}')
 
-        # noinspection PyTypeChecker
         self.df = self.df[~outlier_rows]
 
     def _filter_config(self, field_name: str, config_key: str):
@@ -860,29 +855,6 @@ class Regression:
             y = pd.Series(StandardScaler().fit_transform(y.to_frame()).ravel(), name=y_field.key, index=data.index)
         return x, y
 
-    def _linear_partial_dependence(self):
-        config = self.config['linear_partial_dependence']
-        if config['enabled']:
-            for y_field in self.y_fields:
-                if y_field.plot:
-                    xy = self._multi_xy(y_field, scale_y=False)
-                    if xy is None:
-                        continue
-                    x, y = xy
-                    model = LinearRegression().fit(x, y)
-                    fig, axes = plt.subplots(nrows=1, ncols=len(self.multi_x_fields))
-                    PartialDependenceDisplay.from_estimator(estimator=model,
-                                                            X=x,
-                                                            features=list(range(len(self.multi_x_fields))),
-                                                            feature_names=[field.name for field in self.multi_x_fields],
-                                                            ax=axes)
-                    fig.suptitle(y_field.title)
-                    plt.tight_layout()
-                    if config['save']:
-                        filename = f'pd_{y_field.key.replace(' ', '_').lower()}_{self._base_filename()}.png'
-                        plt.savefig(filename)
-                    plt.show()
-
     def _elastic_net(self):
         config = self.config['elastic_net']
         if config['enabled']:
@@ -947,7 +919,6 @@ class Regression:
         tags = self.tags[:]
         if extra_tags:
             tags.extend(extra_tags)
-        # noinspection PyStringConversionWithoutDunderMethod
         tags.append(str(self.df['Date'].max()))
         return '_'.join(tags)
 

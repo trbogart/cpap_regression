@@ -69,9 +69,6 @@ bayesian_ridge:
 ard:
   enabled: true # perform ARD Bayesian regression using multi_x_field
   min_weight: 0.2 # optional minimum ARD weight to print (default 0)
-linear_partial_dependence:
-  enabled: false
-  save: false
 # fields
 # - key: key in CSV
 # - name: optional display name (defaults to key)
