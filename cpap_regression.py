@@ -1,6 +1,7 @@
 import argparse
 import random
 import sys
+import warnings
 from dataclasses import dataclass
 from itertools import islice
 
@@ -182,7 +183,7 @@ class Regression:
 
             if not field.optional and isna.any():
                 invalid_dates = list(self.df[isna]['Date'])
-                self._log_dates(invalid_dates, 'Invalid data in', f"in column '{col}'")
+                self._log_dates(invalid_dates, 'Invalid data in', f"in column '{field.key}'")
                 invalid_data = True
         if invalid_data:
             self._error()
@@ -286,11 +287,6 @@ class Regression:
             self.last_pressure = pressure_bucket_map[self.last_pressure] if self.last_pressure else None
 
         self.center_pressure = (self.min_pressure + self.max_pressure) / 2
-
-        numeric_values = self.df.drop(columns=['Date', 'DateTime'])
-        scaled_values = StandardScaler().fit_transform(numeric_values)
-        self.scaled_data = pd.DataFrame(scaled_values, columns=numeric_values.columns)
-        self.multi_x_scaled = self.scaled_data[[field.key for field in self.multi_x_fields]]
 
         self.dropped_date: DatetimeIndex | None = None
         self.dropped_pressure: float | None = None
@@ -577,8 +573,9 @@ class Regression:
         if not outliers_config['enabled'] or len(self.df) < outliers_config['min_data']:
             return
         data = self.df[[field.key for field in self.y_fields]]
-        median = np.median(data, axis=0)
-        mad = np.median(np.abs(data - median), axis=0)
+        # pandas median skips NaN (optional fields)
+        median = data.median()
+        mad = (data - median).abs().median()
         mod_z_scores = 0.6745 * (data - median) / mad  # scale MAD to match normal distribution
         outliers = np.abs(mod_z_scores) > outliers_config['threshold']
         outlier_rows = outliers.any(axis=1)
@@ -628,7 +625,10 @@ class Regression:
 
         for i, field1 in enumerate(self.enabled_fields):
             for field2 in islice(self.enabled_fields, i):
-                correlation = np.corrcoef(self.df[field1.key], self.df[field2.key])[0, 1]
+                # pandas corr uses pairwise complete rows (optional fields may be NaN)
+                correlation = self.df[field1.key].corr(self.df[field2.key])
+                if np.isnan(correlation):
+                    continue
                 if not min_correlation or abs(correlation) >= min_correlation:
                     correlations.append((field1, field2, correlation))
         correlations.sort(key=lambda t: abs(t[2]), reverse=True)
@@ -645,14 +645,18 @@ class Regression:
         min_correlation = self.config['correlation']['min_correlation']
 
         for x_field in self.x_fields:
-            num_x_values = len(self.df[x_field.key].unique()) if x_field.discrete else len(self.df)
+            # distinct non-missing values (a degree d fit needs at least d + 1)
+            num_x_values = self.df[x_field.key].nunique()
             if num_x_values < 2:
                 self._log(f'\nSkip {x_field.name}: only 1 value')
             else:
                 calculate_quadratic = num_x_values >= 3
-                field_corr_and_r2_scores = [
-                    (y_field, self._linear_quadratic_field(y_field, x_field))
-                    for y_field in self.y_fields if x_field != y_field]
+                field_corr_and_r2_scores = []
+                for y_field in self.y_fields:
+                    if x_field != y_field:
+                        result = self._linear_quadratic_field(y_field, x_field)
+                        if result is not None:
+                            field_corr_and_r2_scores.append((y_field, result))
                 if self.config['correlation']['enabled']:
                     fields_and_correlations = [(y_field, corr) for y_field, (corr, _, _) in field_corr_and_r2_scores]
                     fields_and_correlations.sort(key=lambda x: abs(x[1]), reverse=True)
@@ -672,7 +676,8 @@ class Regression:
                     r2_scores = [(y_field, r2_linear) for y_field, (_, r2_linear, _) in field_corr_and_r2_scores]
                     self._print_r2(f'{r2_prefix}Linear', x_field, r2_scores)
                 if self.config['r2']['quadratic'] and calculate_quadratic:
-                    r2_scores = [(y_field, r2_quadratic) for y_field, (_, _, r2_quadratic) in field_corr_and_r2_scores]
+                    r2_scores = [(y_field, r2_quadratic) for y_field, (_, _, r2_quadratic) in field_corr_and_r2_scores
+                                 if r2_quadratic is not None]
                     regression_type = f'{r2_prefix}Quadratic'
 
                     self._print_r2(regression_type, x_field, r2_scores)
@@ -740,35 +745,55 @@ class Regression:
     def _r2_score(self, y, y_pred, k: int) -> float:
         r2 = r2_score(y, y_pred)
         if self.config['r2']['adjusted']:
-            n = len(self.df)
+            n = len(y)
+            if n - k - 1 <= 0:
+                return float('nan')
             return 1 - (1 - r2) * (n - 1) / (n - k - 1)
         return r2
 
-    # return correlation, linear R2 score, and quadratic R2 score
-    def _linear_quadratic_field(self, y_field: Field, x_field: Field) -> tuple[
-        float, float, float]:
-        y = self.df[y_field.key]
-        notna = y.notna()
-        y = y[notna]
-        x = self.df[x_field.key][notna]
+    @staticmethod
+    def _poly_fit(x, y, deg: int) -> Polynomial | None:
+        # treat RankWarning (insufficient/degenerate data) as a failed fit instead of printing a warning
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', np.exceptions.RankWarning)
+            try:
+                return Polynomial.fit(x, y, deg)
+            except np.exceptions.RankWarning:
+                return None
+
+    # return correlation, linear R2 score, and quadratic R2 score (None if insufficient data for quadratic),
+    # or None if there is insufficient data for a linear fit
+    def _linear_quadratic_field(self, y_field: Field, x_field: Field) -> tuple[float, float, float | None] | None:
+        # drop rows where either field is missing (optional fields)
+        xy = self.df[[x_field.key, y_field.key]].dropna()
+        x = xy[x_field.key]
+        y = xy[y_field.key]
+        n_missing = len(self.df) - len(xy)
+        missing_str = f', {n_missing} missing' if n_missing else ''
+
+        # a degree d fit needs at least d + 1 distinct x values; correlation also needs non-constant y
+        num_unique_x = x.nunique()
+        if num_unique_x < 2 or y.nunique() < 2:
+            self._log(f'\nSkip {y_field.name} vs. {x_field.name}: insufficient data '
+                      f'(N={len(xy)}, {num_unique_x} distinct {x_field.name}{missing_str})')
+            return None
+
+        poly1 = self._poly_fit(x, y, 1)
+        if poly1 is None:
+            self._log(f'\nSkip {y_field.name} vs. {x_field.name}: poorly conditioned linear fit (N={len(xy)})')
+            return None
 
         r = np.corrcoef(x, y)[0, 1]
-
-        poly1 = Polynomial.fit(x, y, 1)
         r2_linear = self._r2_score(y, poly1(x), 1)
 
-        if len(y) > 2:
-            poly2 = Polynomial.fit(x, y, 2)
-            r2_quadratic = self._r2_score(y, poly2(x), 1)
-        else:
-            poly2 = None
-            r2_quadratic = float('-inf')
+        poly2 = self._poly_fit(x, y, 2) if num_unique_x >= 3 else None
+        r2_quadratic = self._r2_score(y, poly2(x), 2) if poly2 is not None else None
 
         plot_config = self.config['plot']
         if y_field.plot and x_field.plot and plot_config['enabled']:
             min_r2 = plot_config['min_r2'] if 'min_r2' in plot_config else 0
             plot_linear = plot_config['linear'] and r2_linear >= min_r2
-            plot_quadratic = poly2 and plot_config['quadratic'] and r2_quadratic >= min_r2
+            plot_quadratic = poly2 is not None and plot_config['quadratic'] and r2_quadratic >= min_r2
 
             if plot_linear or plot_quadratic:
                 def show_plot(tags: list[str] | None = None):
@@ -816,15 +841,38 @@ class Regression:
 
         return r, r2_linear, r2_quadratic
 
+    def _multi_xy(self, y_field: Field, scale_y: bool = True) -> tuple[DataFrame, pd.Series] | None:
+        """
+        Return scaled multi_x_fields and (optionally scaled) y_field, dropping rows where any of them are missing
+        (optional fields). Scaling happens after dropping so each regression is fit on standardized data, and the
+        index is preserved so rows stay aligned with self.df. Returns None (and logs) if there is insufficient data.
+        """
+        x_keys = [field.key for field in self.multi_x_fields]
+        data = self.df[list(dict.fromkeys(x_keys + [y_field.key]))].dropna()
+        if len(data) < 3:
+            n_missing = len(self.df) - len(data)
+            self._log(f'- {y_field.name}: skipped, insufficient data (N={len(data)}, {n_missing} missing)')
+            return None
+
+        x = pd.DataFrame(StandardScaler().fit_transform(data[x_keys]), columns=x_keys, index=data.index)
+        y = data[y_field.key]
+        if scale_y:
+            y = pd.Series(StandardScaler().fit_transform(y.to_frame()).ravel(), name=y_field.key, index=data.index)
+        return x, y
+
     def _linear_partial_dependence(self):
         config = self.config['linear_partial_dependence']
         if config['enabled']:
             for y_field in self.y_fields:
                 if y_field.plot:
-                    model = LinearRegression().fit(self.multi_x_scaled, self.df[y_field.key])
+                    xy = self._multi_xy(y_field, scale_y=False)
+                    if xy is None:
+                        continue
+                    x, y = xy
+                    model = LinearRegression().fit(x, y)
                     fig, axes = plt.subplots(nrows=1, ncols=len(self.multi_x_fields))
                     PartialDependenceDisplay.from_estimator(estimator=model,
-                                                            X=self.multi_x_scaled,
+                                                            X=x,
                                                             features=list(range(len(self.multi_x_fields))),
                                                             feature_names=[field.name for field in self.multi_x_fields],
                                                             ax=axes)
@@ -844,8 +892,11 @@ class Regression:
                 model = SGDRegressor(penalty="elasticnet", alpha=config['alpha'],
                                      l1_ratio=config['l1_ratio'], fit_intercept=True,
                                      random_state=self.config['seed'], max_iter=2000)
-                model.fit(self.multi_x_scaled, self.scaled_data[y_field.key])
-                self._print_multi_field_weights(y_field, model.coef_)
+                xy = self._multi_xy(y_field)
+                if xy is None:
+                    continue
+                model.fit(*xy)
+                self._print_multi_field_weights(y_field, model.coef_, n=len(xy[1]))
 
     def _bayesian_ridge(self):
         config = self.config['bayesian_ridge']
@@ -853,9 +904,11 @@ class Regression:
             min_weight = config['min_weight'] if config['min_weight'] else 0
             self._log(f'\nBayesian Ridge weights with magnitude > {min_weight}:')
             for y_field in self.multi_y_fields:
-                model = BayesianRidge()
-                model.fit(self.multi_x_scaled, self.scaled_data[y_field.key])
-                self._print_multi_field_weights(y_field, model.coef_, min_weight)
+                xy = self._multi_xy(y_field)
+                if xy is None:
+                    continue
+                model = BayesianRidge().fit(*xy)
+                self._print_multi_field_weights(y_field, model.coef_, min_weight, n=len(xy[1]))
 
     def _ard(self):
         config = self.config['ard']
@@ -863,11 +916,14 @@ class Regression:
             min_weight = config['min_weight'] if config['min_weight'] else 0
             self._log(f'\nARD weights with magnitude > {min_weight}:')
             for y_field in self.multi_y_fields:
-                model = ARDRegression()
-                model.fit(self.multi_x_scaled, self.scaled_data[y_field.key])
-                self._print_multi_field_weights(y_field, model.coef_, min_weight)
+                xy = self._multi_xy(y_field)
+                if xy is None:
+                    continue
+                model = ARDRegression().fit(*xy)
+                self._print_multi_field_weights(y_field, model.coef_, min_weight, n=len(xy[1]))
 
-    def _print_multi_field_weights(self, field: Field, weights: np.ndarray, min_weight: float = 0):
+    def _print_multi_field_weights(self, field: Field, weights: np.ndarray, min_weight: float = 0,
+                                   n: int | None = None):
         if min_weight:
             field_weights = [(self.multi_x_fields[i], weight) for i, weight in enumerate(weights)
                              if abs(weight) >= min_weight]
@@ -875,7 +931,8 @@ class Regression:
             field_weights = [(self.multi_x_fields[i], weight) for i, weight in enumerate(weights)
                              if weight != 0]
         if field_weights:
-            self._log(f'- {field.name}:')
+            n_str = f' (N={n})' if n is not None and n != len(self.df) else ''
+            self._log(f'- {field.name}{n_str}:')
             self._print_field_weights(field_weights, prefix=' -- ')
 
     def _plot_filename(self, y_field: Field, x_field: Field, tags: list[str] | None = None):
