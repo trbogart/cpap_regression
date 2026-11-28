@@ -757,7 +757,7 @@ class Regression:
         poly1 = Polynomial.fit(x, y, 1)
         r2_linear = self._r2_score(y, poly1(x), 1)
 
-        if len(self.df) > 2:
+        if len(y) > 2:
             poly2 = Polynomial.fit(x, y, 2)
             r2_quadratic = self._r2_score(y, poly2(x), 1)
         else:
