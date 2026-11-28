@@ -71,7 +71,7 @@ class Regression:
         self.multi_y_fields = [field for field in self.enabled_fields if field.multi_y_field]
         self.num_days = None  # will be calculated later
 
-        columns = {'Date', 'Pressure', 'Excl'}
+        columns = {'Date', 'Pressure', 'Excl'} # start with required fields
         filter_config = self.config['filter']
         if filter_config.get('max_leak_rate') is not None:
             columns.add('AvgLR')
@@ -94,12 +94,8 @@ class Regression:
         for field in self.enabled_fields:
             if field.key == 'Day' or field.key == 'DateTime':
                 pass  # calculated from Date, which is always included
-            elif field.key == 'SpO2 Drop':
-                calculate_spo2_drop = True
             else:
                 columns.add(field.key)
-        if calculate_spo2_drop:
-            columns.add('SpO2')
 
         self.log_file = None
         self.defer_logging = True
@@ -147,25 +143,24 @@ class Regression:
             self._log_dates(missing_dates, 'Missing')
 
         self.tags = [self.config['tag']] if self.config['tag'] else []
-        if self.config['stats']['bucket']:
-            self.tags.append('bucket')
 
         # ignore exclusion codes handled by explicit filter
-        if isinstance(self.df['Excl'].dtype, pd.StringDtype):
-            if filter_config['max_leak_rate']:
-                self.df['Excl'] = self.df['Excl'].str.replace('L', '', regex=False)
-            if filter_config['min_usage']:
-                self.df['Excl'] = self.df['Excl'].str.replace('U', '', regex=False)
-            if filter_config['allow_vcom']:
-                self.df['Excl'] = self.df['Excl'].str.replace('V', '', regex=False)
-            if filter_config['min_epr'] or filter_config['max_epr']:
-                self.df['Excl'] = self.df['Excl'].str.replace('E', '', regex=False)
-            if filter_config['min_eers'] or filter_config['max_eers']:
-                self.df['Excl'] = self.df['Excl'].str.replace('R', '', regex=False)
+        if filter_config['max_leak_rate']:
+            self.df['Excl'] = self.df['Excl'].str.replace('L', '', regex=False)
+        if filter_config['min_usage']:
+            self.df['Excl'] = self.df['Excl'].str.replace('U', '', regex=False)
+        if filter_config['min_epr'] or filter_config['max_epr']:
+            self.df['Excl'] = self.df['Excl'].str.replace('E', '', regex=False)
+        if filter_config['min_eers'] or filter_config['max_eers']:
+            self.df['Excl'] = self.df['Excl'].str.replace('R', '', regex=False)
+        if filter_config['allow_vcom']:
+            self.df['Excl'] = self.df['Excl'].str.replace('V', '', regex=False)
+        if filter_config['allow_apap']:
+            self.df['Excl'] = self.df['Excl'].str.replace('A', '', regex=False)
 
-            # drop rows with exclusion set (ignoring exclusions handled by explicit filter)
-            filtered_df = self.df[self.df['Excl'].isna() | self.df['Excl'].str.strip().eq('')]
-            self._filter(filtered_df, "with 'Excl'")
+        # drop rows with exclusion set (ignoring exclusions handled by explicit filter)
+        filtered_df = self.df[self.df['Excl'].isna() | self.df['Excl'].str.strip().eq('')]
+        self._filter(filtered_df, "with 'Excl'")
 
         # drop Excl, no longer needed
         self.df.drop(columns='Excl', inplace=True)
@@ -226,11 +221,16 @@ class Regression:
         self._filter_config('AvgLR', 'max_leak_rate')
         self._filter_config('Usage', 'min_usage')
 
-        if calculate_spo2_drop:
-            self.df['SpO2 Drop'] = 100 - self.df['SpO2']
-
         # strip outliers (if enabled)
         self._outliers()
+
+        # TODO change how pressure works
+        # - Pressure field from CSV is the average pressure
+        # - Valid pressures are defined by valid_pressures config: offset plus an integer multiple of size
+        # - Filtering from min_pressure and max_pressure config will be done on the true values
+        # - Convert pressures to the nearest valid pressure after filtering
+        # - Fields such as min_pressure, max_pressure, last_pressure, and pressure_counts refer to valid pressures
+        # - Remove pressure_transform (same behavior can be accomplished by changing valid_pressures size)
 
         if filter_config['min_pressure']:
             self.min_pressure: float = filter_config['min_pressure']
@@ -264,26 +264,6 @@ class Regression:
             self.valid_pressures = list(dict.fromkeys(pressures))
 
         num_pressures = len(self.valid_pressures)
-        if self.config['stats']['bucket'] and num_pressures > 3:
-            if num_pressures % 2 == 1:
-                self._log("Warning: 'bucket' used with odd number of buckets")
-            pressure_bucket_map = {}
-            new_valid_pressures = []
-
-            last_bucket_pressure = 0
-            for i, pressure in enumerate(self.valid_pressures):
-                if i % 2 == 0:
-                    last_bucket_pressure = round(pressure + 0.1, 1)
-                    new_valid_pressures.append(last_bucket_pressure)
-                    pressure_bucket_map[pressure] = last_bucket_pressure
-                else:
-                    pressure_bucket_map[pressure] = last_bucket_pressure
-
-            self.df['Pressure'] = self.df['Pressure'].replace(pressure_bucket_map)
-            self.valid_pressures = new_valid_pressures
-            self.min_pressure = pressure_bucket_map[self.min_pressure]
-            self.max_pressure = pressure_bucket_map[self.max_pressure]
-            self.last_pressure = pressure_bucket_map[self.last_pressure] if self.last_pressure else None
 
         self.center_pressure = (self.min_pressure + self.max_pressure) / 2
 

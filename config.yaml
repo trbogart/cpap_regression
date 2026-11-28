@@ -2,9 +2,11 @@ data_file: cpap.csv # CSV file
 tag: # optional tag for saved files
 save_logs: false # save logs (unless stats are disabled)
 seed: 42 # random seed
+valid_pressures:
+  offset: 0.0
+  bucket_size: 0.2
 stats:
   enabled: true # false to disable all stats and log file
-  bucket: false # true to combine adjacent pressures (works best with even number of pressures, can also use pressure_transform)
 outliers:
   enabled: false # true to enable modified z-score outlier detection
   threshold: 3.5
@@ -16,14 +18,15 @@ filter:
   max_date:  # optional max date in yyyy-mm-dd format
   min_pressure: 6.8 # optional min Pressure
   max_pressure: 8.0 # optional max Pressure
-  max_leak_rate: 4.0  # optional max AvgLR (L/min, will override L exclusion code if non-zero)
-  min_usage: 6.0 # optional min Usage (hrs, will override U exclusion code if non-zero)
-  allow_vcom: 1 # optional, non-zero to ignore V-Com exclusion (V exclusion code)
+  max_leak_rate: 4.0  # optional max AvgLR (L/min, overrides L exclusion code if non-zero)
+  min_usage: 6.0 # optional min Usage (hrs, overrides U exclusion code if non-zero)
   min_epr:  # minimum EPR (default 0, will ignore E exclusion code if non-zero)
   max_epr:  # maximum EPR (default 0, -1 includes all, will ignore E exclusion code if non-zero)
   min_eers:  # minimum EERS (default 0, will ignore R exclusion code if non-zero)
   max_eers:  # maximum EERS (default 0, -1 includes all, will ignore R exclusion code if non-zero)
-pressure_transform: # use to combine pressures (applied before filters)
+  allow_apap: true # optional, true to allow APAP values (ignores A exclusion code, disables next_pressure)
+  allow_vcom:  # optional, true to ignore V-Com exclusion (ignores V exclusion code)
+pressure_transform: # use to combine pressures (applied before filters), may be used to bucket stats or ignore pressures for next_pressure
   7.0: 6.8
   7.4: 7.2
   7.8: 7.6
@@ -64,7 +67,7 @@ elastic_net:
   alpha: 0.2 # alpha for ElasticNet regression
   l1_ratio: 1.0 # l1_ratio for ElasticNet regression
 bayesian_ridge:
-  enabled: true # perform BayesianRidge regression using multi_x_field
+  enabled: false # perform BayesianRidge regression using multi_x_field
   min_weight: 0.2 # optional minimum BayesianRidge weight to print (default 0)
 ard:
   enabled: true # perform ARD Bayesian regression using multi_x_field
@@ -81,9 +84,6 @@ ard:
 # - enabled: true to enable the field if y_field, x_field, and/or multi_x_field is set, false to always disable
 # - default: default value if not set
 fields:
-  - key: CAI
-    y_field: true
-    plot: true
   - key: IFL
     title: IFL Symptom Risk %
     y_field: true
@@ -142,12 +142,14 @@ fields:
     y_field: true
     plot: true
   - key: PC
-    name: Pulse Change / hour
+    name: Pulse Changes
+    title: Pulse Changes (10 bpm) / hour
     y_field: true
     plot: true
     optional: true # requires oximetry, not present all nights
   - key: SD
-    name: SpO2 Drop / hour
+    name: SpO2 Drops
+    title: SpO2 Drops (3%) / hour
     y_field: true
     plot: true
     optional: true # requires oximetry, not present all nights
@@ -167,10 +169,10 @@ fields:
     name: Average Leak Rate
     plot: false
     multi_x_field: true
-  - key: Day # numeric day
+  - key: Day # numeric date
     plot: false
     multi_x_field: true
-  - key: Pressure # Pressure
+  - key: Pressure
     plot: true
     discrete: true
     x_field: true
@@ -183,14 +185,18 @@ fields:
     x_field: true
     multi_x_field: true
     default: 0
+    discrete: true
   - key: EERS
     multi_x_field: true
     default: 0
+    discrete: true
   - key: CC
     name: Cervical Collar
     multi_x_field: true
     default: 0
+    discrete: true
   - key: VC
     name: V-Com
     multi_x_field: true
     default: 0
+    discrete: true
