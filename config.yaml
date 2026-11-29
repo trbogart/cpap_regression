@@ -38,41 +38,41 @@ pressure_counts:
   pressure_date_correlation: true # true to display pressure/date correlation
 next_pressure:
   enabled: true # true to enable recommending next pressure (choose the lowest adjusted pressure count)
-  last_pressure_boost: 1 # optional boost for most recent pressure (positive number reduces adjusted count, making it more likely to be selected)
+  last_pressure_boost: 0 # optional boost for most recent pressure (positive number reduces adjusted count, making it more likely to be selected)
   random_sigma: 0.2 # optional sigma used to randomly adjust counts (low value for tie-breaker, larger value for more randomization)
   pressure_boosts: # dictionary of pressure boosts (positive number reduces adjusted count)
-  center_weight:  # optional multiplier applied to distance from pressure that will center mean
+  center_weight: 1 # optional multiplier applied to distance from pressure that will center mean
   verbose: true
 all_correlations:
   enabled: false # true to run correlations between all enabled fields
   num_correlations: # optional number of correlations to display between all fields (null to display all)
-  min_correlation: 0.4 # optional minimum correlation to display (default 0)
+  min_correlation: 0.6 # optional minimum correlation to display (default 0)
 correlation:
   enabled: true # true to enable linear regression (including correlation and plotting)
   num_correlations:  # optional number of correlations to display for field in x_fields (null to display all)
-  min_correlation: 0.2 # optional minimum correlation to display (default 0)
+  min_correlation: 0.4 # optional minimum correlation to display (default 0)
 r2:
   linear: true # true to display linear R² scores
   quadratic: true # true to display quadratic R² scores
   adjusted: false # true to use adjusted R²
   num_scores:  # optional number of R² scores to display for field in x_fields (null to display all)
-  min_score: 0.2 # optional minimum correlation to display (default 0)
+  min_score: 0.4 # optional minimum correlation to display (default 0)
 plot:
   enabled: true # true to enable plotting when enabled for both x and y fields
   box: false # true for box plot
   linear: true # true to plot scatter plot and linear regression
   quadratic: true # include plot scatter plot and quadratic regression (combined with linear if both are true)
-  min_r2: 0.2 # optional min R² score (either linear or quadratic) to display graphs
+  min_r2: 0.4 # optional min R² score (either linear or quadratic) to display graphs
   save: false # save plots
 elastic_net:
-  enabled: false # true to enable ElasticNet regression using multi_x_field
+  enabled: true # true to enable ElasticNet regression using multi_x_field
   alpha: 0.2 # alpha for ElasticNet regression
   l1_ratio: 1.0 # l1_ratio for ElasticNet regression
 bayesian_ridge:
   enabled: false # perform BayesianRidge regression using multi_x_field
   min_weight: 0.2 # optional minimum BayesianRidge weight to print (default 0)
 ard:
-  enabled: false # perform ARD Bayesian regression using multi_x_field
+  enabled: true # perform ARD Bayesian regression using multi_x_field
   min_weight: 0.2 # optional minimum ARD weight to print (default 0)
 # fields
 # - key: key in CSV
@@ -152,13 +152,13 @@ fields:
     name: Pulse Changes
     title: Pulse Changes (10 bpm) / hour
     y_field: true
-    plot: true
+    plot: false
     optional: true # requires oximetry, not present all nights
   - key: SD
     name: SpO2 Drops
     title: SpO2 Drops (3%) / hour
     y_field: true
-    plot: true
+    plot: false
     optional: true # requires oximetry, not present all nights
   - key: Reg
     name: Regularity
