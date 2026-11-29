@@ -99,18 +99,6 @@ class Regression:
 
         columns = {'Date', 'Pressure', 'Excl'}  # start with required fields
 
-        gi_normal = {
-            'GI Sk': 0.3,
-            'GI Sp': 0.2,
-            'GI FT': 0.25,
-            'GI TH': 0.3,
-            'GI MP': 0.15,
-            'GI NP': 0.1,
-            'GI IR': 0.2,
-            'GI MB': 0.15,
-            'GI VA': 0.3,
-        }
-
         for field in self.loaded_fields:
             if field.key == 'Day' or field.key == 'DateTime':
                 pass  # calculated from Date, which is always included
@@ -176,13 +164,14 @@ class Regression:
         self.tags = [self.config['tag']] if self.config['tag'] else []
 
         if isinstance(self.df['Excl'].dtype, pd.StringDtype):
-            # ignore exclusion codes handled by explicit filters (dtype will be numeric if no codes set)
+            # ignore exclusion codes handled by explicit filters if Excl column is not empty
             # other exclusion codes are never ignored
             ignored_codes = {field.exclusion_code for field in self.filter_fields if field.exclusion_code}
             if filter_config.get('allow_apap'):
                 ignored_codes.add('A')  # special case: APAP can't be filtered with a field
-            for code in sorted(ignored_codes):
-                self.df['Excl'] = self.df['Excl'].str.replace(code, '', regex=False)
+            if len(ignored_codes) > 0:
+                codes = f'[{''.join(sorted(ignored_codes))}]'
+                self.df['Excl'] = self.df['Excl'].str.replace(codes, '', regex=True)
 
             # drop rows with exclusion set (ignoring exclusions handled by explicit filter)
             filtered_df = self.df[self.df['Excl'].isna() | self.df['Excl'].str.strip().eq('')]
