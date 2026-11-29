@@ -186,7 +186,7 @@ class Regression:
                 codes = f'[{''.join(sorted(ignored_codes))}]'
                 self.df['Excl'] = self.df['Excl'].str.replace(codes, '', regex=True)
 
-            # drop rows with exclusion set (ignoring exclusions handled by explicit filter)
+            # drop rows with any non-ignored exclusion codes
             filtered_df = self.df[self.df['Excl'].isna() | self.df['Excl'].str.strip().eq('')]
             self._filter(filtered_df, "with 'Excl'")
 
