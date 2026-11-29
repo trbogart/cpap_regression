@@ -32,6 +32,9 @@ class Field:
     enabled: bool
     optional: bool
     default: float | None
+    filter_key: str  # used for filter config: min_[filter_key], max_[filter_key], and [filter_key]
+    exclusion_code: str | None  # Excl code ignored when the field is used by a filter
+    duration: bool  # True if the CSV value is a H:MM duration (converted to hours)
 
     @property
     def active(self) -> bool:
@@ -54,7 +57,13 @@ class Field:
         enabled = field_config['enabled'] if 'enabled' in field_config else True
         optional = field_config['optional'] if 'optional' in field_config else False
         default = field_config['default'] if 'default' in field_config else None
-        return cls(key, name, title, plot, y_field, x_field, multi_x_field, discrete, enabled, optional, default, )
+        filter_key = field_config.get('filter_key') or key.lower()
+        exclusion_code = field_config.get('exclusion_code')
+        if exclusion_code is not None and (not isinstance(exclusion_code, str) or len(exclusion_code) != 1):
+            raise ValueError(f"Field '{key}': 'exclusion_code' must be a single character")
+        duration = field_config.get('duration', False)
+        return cls(key, name, title, plot, y_field, x_field, multi_x_field, discrete, enabled, optional, default,
+                   filter_key, exclusion_code, duration)
 
 
 class Regression:
@@ -81,14 +90,14 @@ class Regression:
             self._disable_field('EPAP')
         self.num_days = None  # will be calculated later
 
-        columns = {'Date', 'Pressure', 'Excl'}  # start with required fields
-        filter_config = self.config['filter']
+        filter_config = self.config.get('filter') or {}
+        self.filters = self._parse_filters(filter_config)
 
-        # TODO replace this with filter field verification (see below)
-        if filter_config.get('max_leak_rate') is not None:
-            columns.add('AvgLR')
-        if filter_config.get('min_usage') is not None:
-            columns.add('Usage')
+        # fields to read and validate: enabled fields plus filter fields (which don't need to be enabled)
+        self.filter_fields = list(dict.fromkeys(field for field, _, _, _ in self.filters))
+        self.loaded_fields = list(dict.fromkeys(self.enabled_fields + self.filter_fields))
+
+        columns = {'Date', 'Pressure', 'Excl'}  # start with required fields
 
         gi_normal = {
             'GI Sk': 0.3,
@@ -102,7 +111,7 @@ class Regression:
             'GI VA': 0.3,
         }
 
-        for field in self.enabled_fields:
+        for field in self.loaded_fields:
             if field.key == 'Day' or field.key == 'DateTime':
                 pass  # calculated from Date, which is always included
             else:
@@ -117,11 +126,18 @@ class Regression:
             self._log("'EPAP' not in data file, calculating from 'Pressure' and 'EPR'")
             self.calculate_epap = True
             columns.discard('EPAP')
+            # EPR is required (and validated) even if not enabled
+            epr_field = next((field for field in self.all_fields if field.key == 'EPR'), None)
+            if epr_field is None:
+                self._error("'EPAP' not in data file and can't be calculated without an 'EPR' field")
+            if epr_field not in self.loaded_fields:
+                self.loaded_fields.append(epr_field)
+            columns.add('EPR')
 
         self.df = pd.read_csv(data_file, usecols=list(columns))
         self._check_no_data()
 
-        default_values = {field.key: field.default for field in self.enabled_fields if field.default is not None}
+        default_values = {field.key: field.default for field in self.loaded_fields if field.default is not None}
         if default_values:
             self.df.fillna(default_values, inplace=True)
 
@@ -160,26 +176,13 @@ class Regression:
         self.tags = [self.config['tag']] if self.config['tag'] else []
 
         if isinstance(self.df['Excl'].dtype, pd.StringDtype):
-            # ignore exclusion codes handled by explicit filter (dtype will be numeric if no codes set)
-
-            # TODO this can be refactored based on generic field-based filtering (see below)
-            #  - fields can include a single-character exclusion_code
-            #  - if a filter references a field with an exclusion code and the Excl column has a string dtype, then remove that Excl
-            #  - allow_apap will not be affected, and there are other exclusion codes that are never removed
-
-            if filter_config['max_leak_rate']:
-                self.df['Excl'] = self.df['Excl'].str.replace('L', '', regex=False)
-            if filter_config['min_usage']:
-                self.df['Excl'] = self.df['Excl'].str.replace('U', '', regex=False)
-            if filter_config['min_epr'] or filter_config['max_epr']:
-                self.df['Excl'] = self.df['Excl'].str.replace('E', '', regex=False)
-            if filter_config['min_eers'] or filter_config['max_eers']:
-                self.df['Excl'] = self.df['Excl'].str.replace('R', '', regex=False)
-            # ignore other exclusion codes
-            if filter_config['allow_vcom']:
-                self.df['Excl'] = self.df['Excl'].str.replace('V', '', regex=False)
-            if filter_config['allow_apap']:
-                self.df['Excl'] = self.df['Excl'].str.replace('A', '', regex=False)
+            # ignore exclusion codes handled by explicit filters (dtype will be numeric if no codes set)
+            # other exclusion codes are never ignored
+            ignored_codes = {field.exclusion_code for field in self.filter_fields if field.exclusion_code}
+            if filter_config.get('allow_apap'):
+                ignored_codes.add('A')  # special case: APAP can't be filtered with a field
+            for code in sorted(ignored_codes):
+                self.df['Excl'] = self.df['Excl'].str.replace(code, '', regex=False)
 
             # drop rows with exclusion set (ignoring exclusions handled by explicit filter)
             filtered_df = self.df[self.df['Excl'].isna() | self.df['Excl'].str.strip().eq('')]
@@ -192,9 +195,14 @@ class Regression:
         filtered_df = self.df.dropna(subset=['Pressure'])
         self._filter(filtered_df, "with non-numeric 'Pressure'")
 
-        # convert all remaining columns to numeric values, raising any error
+        # convert duration fields from H:MM to float hours (invalid durations become NaN and are validated below)
+        for field in self.loaded_fields:
+            if field.duration and field.key in self.df:
+                self.df[field.key] = self._duration_to_hours(self.df[field.key])
+
+        # convert all remaining columns (including filter fields) to numeric values, raising any error
         invalid_data = False
-        for field in self.enabled_fields:
+        for field in self.loaded_fields:
             if field.key == 'EPAP' and self.calculate_epap:
                 continue  # calculated below from (validated) Pressure and EPR
             self.df[field.key] = pd.to_numeric(self.df[field.key], errors='coerce')
@@ -215,17 +223,6 @@ class Regression:
         if date_counts.iloc[0] > 1:
             self._error(f'Duplicate Date: {date_counts.index[0]}')
 
-        # convert time fields from H:MM to float hours
-        # noinspection PyTypeChecker
-        def convert_time(key):
-            if key in columns:
-                self.df[key] = pd.to_timedelta(self.df[key] + ':00').dt.total_seconds() / 3600
-
-        convert_time('Usage')
-        convert_time('Sleep')
-        convert_time('REM')
-        convert_time('Deep')
-
         # Pressure from the CSV is the (true) average pressure. Valid pressures are pressure_buckets offset plus an
         # integer multiple of size. Filtering uses true values; afterward pressures are converted to the nearest
         # valid pressure, and min_pressure, max_pressure, last_pressure, etc. are all valid pressures.
@@ -244,26 +241,9 @@ class Regression:
         if self.config['next_pressure']['enabled']:
             self.last_pressure = self._to_valid_pressure(self.df['Pressure'].iloc[-1])
 
-        # filter by config (Pressure filters apply to true values)
-        # TODO generic field-based filtering
-        #  - fields have a filter_key that is equal to the lower-case key by default
-        #       - AvgLR field sets filter_key to leak_rate
-        #  - support max_[filter_key], min_[filter_key], and [filter_key]
-        #       - min_ and max_ are inclusive (as they currently are)
-        #       - non-prefix form can take a single value (currently supported) or a list
-        #  - validate that filter fields are defined and not optional
-        #  - filter fields must be converted to numeric form
-        #       - there is an existing bug related to this, e.g. using max_leak_rate with no AvgLR field and a row with invalid data was removed
-        #  - filter fields do not need to be enabled or used as an x, y, or multi_x field, so the existing active/enabled logic will need to be refactored
-        # TODO replace allow_vcom filter with "vcom: 0"
-        self._filter_config('Pressure', 'min_pressure')
-        self._filter_config('Pressure', 'max_pressure')
-        self._filter_config('EPR', 'min_epr')
-        self._filter_config('EPR', 'max_epr')
-        self._filter_config('EERS', 'min_eers')
-        self._filter_config('EERS', 'max_eers')
-        self._filter_config('AvgLR', 'max_leak_rate')
-        self._filter_config('Usage', 'min_usage')
+        # filter by config, in config order (Pressure filters apply to true values)
+        for field, config_key, kind, value in self.filters:
+            self._apply_filter(field, config_key, kind, value)
 
         # convert to valid pressures after filtering
         self.df['Pressure'] = self._to_valid_pressure(self.df['Pressure'])
@@ -278,8 +258,8 @@ class Regression:
                 self._log(f"Disabled 'EPAP': requires at least 2 'EPR' values (found {num_epr_values})")
                 self._disable_field('EPAP')
 
-        if filter_config['min_pressure']:
-            self.min_pressure: float = self._to_valid_pressure(filter_config['min_pressure'])
+        if filter_config.get('min_pressure'):
+            self.min_pressure: float = self._to_valid_pressure(filter_config.get('min_pressure'))
             if self.last_pressure is not None and self.last_pressure < self.min_pressure:
                 self._log(f"Last pressure ({self._pressure_string(self.last_pressure)}) below 'min_pressure' "
                           f"({self._pressure_string(self.min_pressure)})")
@@ -288,8 +268,8 @@ class Regression:
             self.min_pressure: float = min(self.last_pressure, self.df['Pressure'].min())
         else:
             self.min_pressure: float = self.df['Pressure'].min()
-        if filter_config['max_pressure']:
-            self.max_pressure: float = self._to_valid_pressure(filter_config['max_pressure'])
+        if filter_config.get('max_pressure'):
+            self.max_pressure: float = self._to_valid_pressure(filter_config.get('max_pressure'))
             if self.last_pressure is not None and self.last_pressure > self.max_pressure:
                 self._log(f"Last pressure ({self._pressure_string(self.last_pressure)}) above 'max_pressure' "
                           f"({self._pressure_string(self.max_pressure)})")
@@ -308,7 +288,7 @@ class Regression:
         self.dropped_date: DatetimeIndex | None = None
         self.dropped_pressure: float | None = None
         self.df_tomorrow = self.df
-        if filter_config['max_days'] and self.num_days == filter_config['max_days']:
+        if filter_config.get('max_days') and self.num_days == filter_config.get('max_days'):
             # at maximum number of days, but first day may be missing or invalid
             # note: can't just check self.min_date_time first because it can also be set by min_date config
             if self.df.at[self.df.index[0], 'DateTime'] == self.min_date_time:
@@ -548,9 +528,9 @@ class Regression:
         min_date_time = self.df['DateTime'].iloc[0]
         max_date_time = self.df['DateTime'].iloc[-1]
 
-        filter_config = self.config['filter']
-        if filter_config['max_date']:
-            config_max_date = pd.to_datetime(filter_config['max_date'])
+        filter_config = self.config.get('filter') or {}
+        if filter_config.get('max_date'):
+            config_max_date = pd.to_datetime(filter_config.get('max_date'))
             if config_max_date < max_date_time:
                 max_date_time = config_max_date
                 filtered_df = self.df.drop(self.df[self.df['DateTime'] > max_date_time].index)
@@ -559,8 +539,8 @@ class Regression:
             else:
                 self._log(f"Dropped 0 rows for 'max_date' ({max_date_time.strftime('%Y-%m-%d')})")
 
-        if filter_config['min_date']:
-            config_min_date = pd.to_datetime(filter_config['min_date'])
+        if filter_config.get('min_date'):
+            config_min_date = pd.to_datetime(filter_config.get('min_date'))
             if config_min_date > min_date_time:
                 min_date_time = config_min_date
                 filtered_df = self.df.drop(self.df[self.df['DateTime'] < min_date_time].index)
@@ -570,8 +550,8 @@ class Regression:
                 self._log(f"Dropped 0 rows for 'min_date' ({min_date_time.strftime('%Y-%m-%d')})")
 
         num_days = (max_date_time - min_date_time).days + 1
-        if filter_config['max_days']:
-            max_days = filter_config['max_days']
+        if filter_config.get('max_days'):
+            max_days = filter_config.get('max_days')
             if max_days < num_days:
                 num_days = max_days
                 min_date_time = max_date_time - pd.Timedelta(days=num_days - 1)
@@ -631,24 +611,87 @@ class Regression:
 
         self.df = self.df[~outlier_rows]
 
-    def _filter_config(self, field_name: str, config_key: str):
-        threshold = self.config['filter'][config_key]
-        if threshold is not None:
-            if threshold < 0:
-                # ignore negative filters
-                filtered_df = self.df
-            elif config_key.startswith('min_'):
-                filtered_df = self.df[self.df[field_name] >= threshold]
-            elif config_key.startswith('max_'):
-                filtered_df = self.df[self.df[field_name] <= threshold]
-            else:
-                filtered_df = self.df[self.df[field_name] == threshold]
+    @staticmethod
+    def _duration_to_hours(values: pd.Series) -> pd.Series:
+        """Convert H:MM durations to float hours (invalid durations become NaN). Numeric values are unchanged."""
+        if pd.api.types.is_numeric_dtype(values):
+            return values
+        durations = pd.to_timedelta(values.astype('string') + ':00', errors='coerce')
+        return durations.dt.total_seconds() / 3600
 
-            desc = f"for '{config_key}' ({threshold})"
-            if len(self.df) == len(filtered_df):
-                self._log(f"Dropped 0 rows {desc}")
-            else:
-                self._filter(filtered_df, desc)
+    # filter config keys that aren't field-based
+    special_filters = {'max_days', 'min_date', 'max_date', 'allow_apap'}
+
+    # [filter_key] value that includes all values (no filtering, only ignores the exclusion code)
+    include_all = '*'
+
+    def _parse_filters(self, filter_config: dict) -> list[tuple[Field, str, str, float | list[float] | str]]:
+        """
+        Parse field-based filters: min_[filter_key] and max_[filter_key] (inclusive), and [filter_key] (a single
+        value, a list of values, or '*' for all values). Every key is validated (even if unset) so typos are caught.
+        Returns (field, config_key, kind, value) for each filter that is set, in config order.
+        """
+        fields_by_filter_key: dict[str, list[Field]] = {}
+        for field in self.all_fields:
+            fields_by_filter_key.setdefault(field.filter_key, []).append(field)
+
+        def is_number(v) -> bool:
+            return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+        filters = []
+        for config_key, value in (filter_config or {}).items():
+            if config_key in self.special_filters:
+                continue
+
+            filter_key = config_key
+            kind = 'eq'
+            for prefix in ('min_', 'max_'):
+                # prefer the exact filter_key if a field's filter_key starts with min_/max_
+                if config_key.startswith(prefix) and config_key not in fields_by_filter_key:
+                    filter_key = config_key[len(prefix):]
+                    kind = prefix[:-1]
+
+            matches = fields_by_filter_key.get(filter_key, [])
+            if not matches:
+                self._error(f"Unknown filter '{config_key}': no field with filter_key '{filter_key}'")
+            if len(matches) > 1:
+                self._error(f"Ambiguous filter '{config_key}': multiple fields with filter_key '{filter_key}'")
+            field = matches[0]
+
+            if value is None:
+                continue
+            if field.optional:
+                self._error(f"Filter '{config_key}' may not use optional field '{field.key}'")
+            if kind == 'eq':
+                if value != self.include_all:
+                    values = value if isinstance(value, list) else [value]
+                    if not values or not all(is_number(v) for v in values):
+                        self._error(f"Filter '{config_key}' must be a number, a list of numbers, "
+                                    f"or '{self.include_all}': {value}")
+            elif not is_number(value):
+                self._error(f"Filter '{config_key}' must be a number: {value}")
+
+            filters.append((field, config_key, kind, value))
+        return filters
+
+    def _apply_filter(self, field: Field, config_key: str, kind: str, value: float | list[float] | str):
+        column = self.df[field.key]
+        if kind == 'min':
+            filtered_df = self.df[column >= value]
+        elif kind == 'max':
+            filtered_df = self.df[column <= value]
+        elif value == self.include_all:
+            filtered_df = self.df  # include all (exclusion code already ignored)
+        elif isinstance(value, list):
+            filtered_df = self.df[column.isin(value)]
+        else:
+            filtered_df = self.df[column == value]
+
+        desc = f"for '{config_key}' ({value})"
+        if len(self.df) == len(filtered_df):
+            self._log(f"Dropped 0 rows {desc}")
+        else:
+            self._filter(filtered_df, desc)
 
     def _all_correlations(self):
         if not self.config['all_correlations']['enabled']:

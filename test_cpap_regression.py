@@ -1,0 +1,326 @@
+"""Unit tests for cpap_regression. Run with: python -m unittest -v"""
+import contextlib
+import io
+import math
+import os
+import tempfile
+import unittest
+
+import pandas as pd
+import yaml
+
+from cpap_regression import Field, Regression, default_config_file
+
+BASE_FIELDS = [
+    {'key': 'CAI', 'y_field': True},
+    {'key': 'Pressure', 'x_field': True, 'discrete': True},
+    {'key': 'AvgLR', 'filter_key': 'leak_rate', 'exclusion_code': 'L', 'enabled': False},
+    {'key': 'Usage', 'duration': True, 'exclusion_code': 'U', 'enabled': False},
+    {'key': 'EPR', 'default': 0, 'exclusion_code': 'E', 'enabled': False},
+    {'key': 'PC', 'y_field': True, 'optional': True},
+]
+
+
+def make_rows(n: int = 6, **overrides) -> list[dict]:
+    """Rows with valid data; overrides map column -> list of per-row values."""
+    rows = []
+    for i in range(n):
+        rows.append({
+            'Date': (pd.Timestamp('2026-01-01') + pd.Timedelta(days=i)).strftime('%m/%d/%Y'),
+            'Pressure': 7.0 + 0.2 * i,
+            'Excl': '',
+            'CAI': 0.5 + i,
+            'AvgLR': 1.0 + i,
+            'Usage': f'{5 + i}:30',
+            'EPR': '',
+            'PC': 10 + i,
+        })
+    for column, values in overrides.items():
+        for row, value in zip(rows, values):
+            row[column] = value
+    return rows
+
+
+class RegressionTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def build(self, rows: list[dict] | None = None, filters: dict | None = None,
+              fields: list[dict] | None = None, **config_overrides) -> Regression:
+        """Write a CSV and config to a temp dir and construct a Regression (output captured in self.output)."""
+        csv_path = os.path.join(self.tmp.name, 'data.csv')
+        pd.DataFrame(rows if rows is not None else make_rows()).to_csv(csv_path, index=False)
+        config = {
+            'data_file': csv_path,
+            'tag': None,
+            'save_logs': False,
+            'stats': {'enabled': False},
+            'outliers': {'enabled': False, 'threshold': 3.5, 'min_data': 10, 'verbose': False},
+            'next_pressure': {'enabled': False},
+            'filter': filters or {},
+            'fields': fields if fields is not None else BASE_FIELDS,
+        }
+        config.update(config_overrides)
+        config_path = os.path.join(self.tmp.name, 'config.yaml')
+        with open(config_path, 'w') as file:
+            yaml.safe_dump(config, file)
+
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                return Regression(config_path)
+        finally:
+            self.output = out.getvalue()
+
+    def assertBuildFails(self, message: str, **kwargs):
+        with self.assertRaises(SystemExit):
+            self.build(**kwargs)
+        self.assertIn(message, self.output)
+
+    def dates(self, regression: Regression) -> list[str]:
+        return list(regression.df['Date'])
+
+
+class TestField(unittest.TestCase):
+    def test_defaults(self):
+        field = Field.from_config({'key': 'AvgLR'})
+        self.assertEqual(field.name, 'AvgLR')
+        self.assertEqual(field.title, 'AvgLR')
+        self.assertEqual(field.filter_key, 'avglr')
+        self.assertIsNone(field.exclusion_code)
+        self.assertFalse(field.duration)
+        self.assertTrue(field.enabled)
+        self.assertFalse(field.active)  # not an x, y, or multi_x field
+
+    def test_custom_values(self):
+        field = Field.from_config({'key': 'AvgLR', 'name': 'Leak', 'filter_key': 'leak_rate',
+                                   'exclusion_code': 'L', 'duration': True, 'y_field': True})
+        self.assertEqual(field.title, 'Leak')
+        self.assertEqual(field.filter_key, 'leak_rate')
+        self.assertEqual(field.exclusion_code, 'L')
+        self.assertTrue(field.duration)
+        self.assertTrue(field.active)
+        self.assertTrue(field.multi_y_field)
+
+    def test_invalid_exclusion_code(self):
+        for code in ('LU', '', 1):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                Field.from_config({'key': 'AvgLR', 'exclusion_code': code})
+
+
+class TestDurationToHours(unittest.TestCase):
+    def test_converts_h_mm(self):
+        hours = Regression._duration_to_hours(pd.Series(['7:30', '0:45', '10:00']))
+        self.assertEqual(list(hours), [7.5, 0.75, 10.0])
+
+    def test_invalid_becomes_nan(self):
+        hours = Regression._duration_to_hours(pd.Series(['7:30', '--', None]))
+        self.assertEqual(hours.iloc[0], 7.5)
+        self.assertTrue(math.isnan(hours.iloc[1]))
+        self.assertTrue(math.isnan(hours.iloc[2]))
+
+    def test_numeric_unchanged(self):
+        values = pd.Series([7.5, 6.0])
+        self.assertIs(Regression._duration_to_hours(values), values)
+
+
+class TestValidPressure(unittest.TestCase):
+    def make(self, size: float, offset: float = 0.0) -> Regression:
+        regression = Regression.__new__(Regression)
+        regression.pressure_size = size
+        regression.pressure_offset = offset
+        return regression
+
+    def test_scalar(self):
+        regression = self.make(0.2)
+        self.assertEqual(regression._to_valid_pressure(7.27), 7.2)
+        self.assertEqual(regression._to_valid_pressure(7.33), 7.4)
+        self.assertIsInstance(regression._to_valid_pressure(7.33), float)
+
+    def test_ties_round_up(self):
+        regression = self.make(0.2)
+        self.assertEqual(regression._to_valid_pressure(7.3), 7.4)  # 7.3 / 0.2 = 36.4999... in float
+        self.assertEqual(regression._to_valid_pressure(7.1), 7.2)
+
+    def test_offset(self):
+        regression = self.make(0.5, offset=0.25)
+        self.assertEqual(regression._to_valid_pressure(7.3), 7.25)
+        self.assertEqual(regression._to_valid_pressure(7.6), 7.75)
+
+    def test_series(self):
+        regression = self.make(0.4)
+        result = regression._to_valid_pressure(pd.Series([6.9, 7.0, 7.53, 8.01]))
+        self.assertEqual(list(result), [6.8, 7.2, 7.6, 8.0])
+
+
+class TestFilters(RegressionTestCase):
+    def test_min_and_max_inclusive(self):
+        regression = self.build(filters={'min_leak_rate': 2.0, 'max_leak_rate': 4.0})
+        self.assertEqual(list(regression.df['AvgLR']), [2.0, 3.0, 4.0])
+
+    def test_single_value(self):
+        regression = self.build(filters={'leak_rate': 3.0})
+        self.assertEqual(list(regression.df['AvgLR']), [3.0])
+
+    def test_list_of_values(self):
+        regression = self.build(filters={'leak_rate': [1.0, 4.0, 99.0]})
+        self.assertEqual(list(regression.df['AvgLR']), [1.0, 4.0])
+
+    def test_unset_filter_does_nothing(self):
+        regression = self.build(filters={'min_leak_rate': None})
+        self.assertEqual(len(regression.df), 6)
+        self.assertEqual(regression.filters, [])
+
+    def test_filters_true_pressure_before_bucketing(self):
+        rows = make_rows(3, Pressure=[6.95, 7.05, 7.15])
+        regression = self.build(rows=rows, filters={'min_pressure': 7.0}, pressure_buckets={'size': 0.2})
+        # 6.95 is dropped even though it would round to 7.0; remaining values are converted after filtering
+        self.assertEqual(list(regression.df['Pressure']), [7.0, 7.2])
+
+    def test_duration_filter(self):
+        rows = make_rows(3, Usage=['5:59', '6:00', '8:15'])
+        regression = self.build(rows=rows, filters={'min_usage': 6.0})
+        self.assertEqual(list(regression.df['Usage']), [6.0, 8.25])
+
+    def test_include_all(self):
+        rows = make_rows(4, Excl=['', 'L', 'L', ''])
+        regression = self.build(rows=rows, filters={'leak_rate': '*'})
+        self.assertEqual(len(regression.df), 4)  # nothing filtered, L exclusion code ignored
+        self.assertIn("Dropped 0 rows for 'leak_rate' (*)", self.output)
+
+    def test_include_all_from_yaml(self):
+        # '*' must be quoted in YAML (a bare * is an alias)
+        self.assertEqual(yaml.safe_load("leak_rate: '*'"), {'leak_rate': '*'})
+        with self.assertRaises(yaml.YAMLError):
+            yaml.safe_load('leak_rate: *')
+
+    def test_filters_applied_in_config_order(self):
+        regression = self.build(filters={'max_leak_rate': 4.0, 'min_usage': 7.0})
+        log = self.output
+        self.assertLess(log.index("'max_leak_rate'"), log.index("'min_usage'"))
+        self.assertEqual(len(regression.df), 2)
+
+    def test_filter_field_not_enabled_is_loaded_and_converted(self):
+        regression = self.build(filters={'min_usage': 0})
+        self.assertFalse(regression._is_field_enabled('Usage'))
+        self.assertEqual(regression.df['Usage'].iloc[0], 5.5)
+
+
+class TestExclusionCodes(RegressionTestCase):
+    rows = make_rows(5, Excl=['', 'L', 'U', 'D', 'LU'])
+
+    def test_excluded_without_filter(self):
+        regression = self.build(rows=self.rows)
+        self.assertEqual(len(regression.df), 1)
+
+    def test_filter_ignores_exclusion_code(self):
+        regression = self.build(rows=self.rows, filters={'max_leak_rate': 100})
+        self.assertEqual(self.dates(regression), ['2026-01-01', '2026-01-02'])
+
+    def test_multiple_filters_ignore_multiple_codes(self):
+        regression = self.build(rows=self.rows, filters={'max_leak_rate': 100, 'min_usage': 0})
+        # D is never ignored
+        self.assertEqual(self.dates(regression), ['2026-01-01', '2026-01-02', '2026-01-03', '2026-01-05'])
+
+    def test_allow_apap(self):
+        rows = make_rows(3, Excl=['', 'A', 'AL'])
+        self.assertEqual(len(self.build(rows=rows).df), 1)
+        self.assertEqual(len(self.build(rows=rows, filters={'allow_apap': True}).df), 2)
+        self.assertEqual(len(self.build(rows=rows, filters={'allow_apap': True, 'leak_rate': '*'}).df), 3)
+
+    def test_default_applied_to_filter_field(self):
+        rows = make_rows(3, Excl=['', 'E', 'E'], EPR=['', 1, 2])
+        regression = self.build(rows=rows, filters={'epr': [0, 2]})
+        self.assertEqual(list(regression.df['EPR']), [0, 2])
+
+
+class TestFilterValidation(RegressionTestCase):
+    def test_unknown_filter(self):
+        self.assertBuildFails("Unknown filter 'max_leakrate'", filters={'max_leakrate': 1})
+
+    def test_unknown_filter_even_if_unset(self):
+        self.assertBuildFails("Unknown filter 'min_foo'", filters={'min_foo': None})
+
+    def test_special_filters_are_not_fields(self):
+        regression = self.build(filters={'max_days': None, 'min_date': None, 'max_date': None, 'allow_apap': None})
+        self.assertEqual(regression.filters, [])
+
+    def test_ambiguous_filter(self):
+        fields = BASE_FIELDS + [{'key': 'Leak', 'filter_key': 'leak_rate', 'enabled': False}]
+        self.assertBuildFails("Ambiguous filter 'max_leak_rate'", fields=fields, filters={'max_leak_rate': 1})
+
+    def test_optional_field(self):
+        self.assertBuildFails("may not use optional field 'PC'", filters={'min_pc': 1})
+
+    def test_non_numeric_min(self):
+        self.assertBuildFails("must be a number", filters={'min_leak_rate': 'abc'})
+
+    def test_include_all_only_for_values(self):
+        self.assertBuildFails("must be a number", filters={'min_leak_rate': '*'})
+
+    def test_invalid_values(self):
+        for value in ([], ['*'], [1, 'a'], 'abc', True):
+            with self.subTest(value=value):
+                self.assertBuildFails('must be a number, a list of numbers', filters={'leak_rate': value})
+
+    def test_invalid_data_in_filter_field(self):
+        rows = make_rows(3, AvgLR=[1.0, '--', 2.0])
+        self.assertBuildFails("Invalid data in 1 row", rows=rows, filters={'max_leak_rate': 5})
+
+    def test_invalid_duration_in_filter_field(self):
+        rows = make_rows(3, Usage=['7:00', '--', '8:00'])
+        self.assertBuildFails("in column 'Usage'", rows=rows, filters={'min_usage': 1})
+
+    def test_invalid_data_in_excluded_row_is_ignored(self):
+        rows = make_rows(3, Excl=['', 'D', ''], AvgLR=[1.0, '--', 2.0], Usage=['7:00', '--', '8:00'])
+        regression = self.build(rows=rows, filters={'max_leak_rate': 5, 'min_usage': 1})
+        self.assertEqual(len(regression.df), 2)
+
+
+class TestEpap(RegressionTestCase):
+    fields = BASE_FIELDS[:4] + [
+        {'key': 'EPR', 'default': 0, 'exclusion_code': 'E', 'multi_x_field': True},
+        {'key': 'EPAP', 'x_field': True},
+    ]
+
+    def test_epr_and_epap_multi_x_conflict(self):
+        fields = self.fields[:-1] + [{'key': 'EPAP', 'multi_x_field': True}]
+        self.assertBuildFails("may not both be enabled with 'multi_x_field'", fields=fields)
+
+    def test_epap_calculated_when_missing(self):
+        rows = make_rows(3, Excl=['E', 'E', 'E'], EPR=[1, 2, 3])
+        regression = self.build(rows=rows, fields=self.fields, filters={'epr': '*'})
+        self.assertIn("'EPAP' not in data file", self.output)
+        self.assertEqual(list(regression.df['EPAP'].round(6)), [6.0, 5.2, 4.4])
+        self.assertTrue(regression._is_field_enabled('EPAP'))
+
+    def test_epap_disabled_with_single_epr_value(self):
+        regression = self.build(fields=self.fields)
+        self.assertFalse(regression._is_field_enabled('EPAP'))
+        self.assertIn("Disabled 'EPAP'", self.output)
+
+    def test_epap_disabled_without_epr(self):
+        fields = BASE_FIELDS + [{'key': 'EPAP', 'x_field': True}]
+        regression = self.build(fields=fields)
+        self.assertFalse(regression._is_field_enabled('EPAP'))
+
+
+class TestRepoConfig(unittest.TestCase):
+    def test_config_fields_and_filters_parse(self):
+        config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), default_config_file)
+        with open(config_path) as file:
+            config = yaml.safe_load(file)
+        regression = Regression.__new__(Regression)
+        regression.defer_logging = True
+        regression.deferred_logs = []
+        regression.all_fields = [Field.from_config(field_config) for field_config in config['fields']]
+        with contextlib.redirect_stdout(io.StringIO()):
+            filters = regression._parse_filters(config['filter'])
+        set_keys = {key for key, value in config['filter'].items()
+                    if value is not None and key not in Regression.special_filters}
+        self.assertEqual({config_key for _, config_key, _, _ in filters}, set_keys)
+
+
+if __name__ == '__main__':
+    unittest.main()

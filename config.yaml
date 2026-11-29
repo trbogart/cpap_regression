@@ -13,19 +13,25 @@ outliers:
   min_data: 10
   verbose: true
 filter:
-  max_days:  # optional maximum number of days to include (applied after min_date and max_date)
+  # special filters
   min_date:  # optional min date in yyyy-mm-dd format
   max_date:  # optional max date in yyyy-mm-dd format
+  max_days:  # optional maximum number of days to include (applied after min_date and max_date)
+  allow_apap:  # optional, true to allow APAP values (ignores A exclusion code, no corresponding field)
+
+  # Field-based filters use a field's filter_key (lower-case key by default):
+  # - min_[filter_key] / max_[filter_key]: inclusive min / max
+  # - [filter_key]: a single value, a list of values, or '*' to include all values (quotes required)
+  # Filter fields must be defined in fields and not optional, but don't need to be enabled.
+  # Setting a filter on a field with an exclusion_code ignores that code in the Excl column.
+  # Filters are applied in the order listed.
   min_pressure:  # optional min Pressure (filters true values)
   max_pressure:  # optional max Pressure (filters true values)
-  max_leak_rate: 2.0  # optional max AvgLR (L/min, overrides L exclusion code if non-zero)
-  min_usage: 6.0 # optional min Usage (hrs, overrides U exclusion code if non-zero)
-  min_epr:  # minimum EPR (default 0, will ignore E exclusion code if non-zero)
-  max_epr:  # maximum EPR (default 0, -1 includes all, will ignore E exclusion code if non-zero)
-  min_eers:  # minimum EERS (default 0, will ignore R exclusion code if non-zero)
-  max_eers:  # maximum EERS (default 0, -1 includes all, will ignore R exclusion code if non-zero)
-  allow_vcom:  # optional, true to ignore V-Com exclusion (ignores V exclusion code)
-  allow_apap:  # optional, true to allow APAP values (ignores A exclusion code)
+  max_leak_rate: 2.0  # optional max AvgLR (L/min, ignores L exclusion code if set)
+  min_usage: 6.0 # optional min Usage (hrs, ignores U exclusion code if set)
+  epr: 0 # optional allowed EPR value(s), e.g. '*' or [0, 1, 2, 3] for all (ignores E exclusion code if set)
+  eers: 0 # optional allowed EERS value(s), e.g. '*' for all (ignores R exclusion code if set)
+  vcom: 0 # optional allowed V-Com value(s), e.g. '*' or [0, 1] for all (ignores V exclusion code if set)
 pressure_counts:
   enabled: false # true to show a breakdown of dates for each pressure
   max_dates: 6 # optional maximum number of dates displayed for each pressure
@@ -78,7 +84,11 @@ ard:
 # - multi_x_field: true if used as an x field for regularization (e.g. ElasticNet)
 # - discrete: true if discrete field (supports box plots)
 # - enabled: false to completely disable the field, except for filtering
+# - optional: true if the field may be missing (missing rows are skipped per regression, can't be filtered)
 # - default: default value if not set
+# - filter_key: optional key used by filters (defaults to lower-case key)
+# - exclusion_code: optional Excl code ignored when the field is used by a filter
+# - duration: true if the CSV value is a H:MM duration (converted to hours)
 fields:
   - key: IFL
     title: IFL Symptom Risk %
@@ -165,6 +175,12 @@ fields:
     name: Average Leak Rate
     plot: false
     multi_x_field: true
+    filter_key: leak_rate
+    exclusion_code: L
+  - key: Usage # Usage (H:MM in CSV, converted to hours)
+    duration: true
+    exclusion_code: U
+    enabled: false # used for filtering
   - key: Day # numeric date
     plot: false
     multi_x_field: true
@@ -184,6 +200,7 @@ fields:
     default: 0
     discrete: true
     enabled: false
+    exclusion_code: E
   - key: EPAP # EPAP is ignored if EPR is ignored (the default) or if there aren't at least 2 EPR values
     x_field: true
     multi_x_field: false # may not include both EPR and EPAP as multi_x_fields, as it will cause unpredictable results
@@ -193,15 +210,18 @@ fields:
     default: 0
     discrete: true
     enabled: false
+    exclusion_code: R
   - key: CC
     name: Cervical Collar
     multi_x_field: true
     default: 0
     discrete: true
     enabled: false
-  - key: VC # nights with V-Com ignored by default, see allow_vcom
+  - key: VC # nights with V-Com ignored by default, see vcom filter
     name: V-Com
     multi_x_field: true
     default: 0
     discrete: true
     enabled: false
+    filter_key: vcom
+    exclusion_code: V
