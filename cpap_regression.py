@@ -83,6 +83,8 @@ class Regression:
 
         columns = {'Date', 'Pressure', 'Excl'}  # start with required fields
         filter_config = self.config['filter']
+
+        # TODO replace this with filter field verification (see below)
         if filter_config.get('max_leak_rate') is not None:
             columns.add('AvgLR')
         if filter_config.get('min_usage') is not None:
@@ -143,7 +145,6 @@ class Regression:
             self._log(msg)
         self.deferred_logs.clear()
 
-        # noinspection PyStringConversionWithoutDunderMethod
         date_string = f'{self.min_date_time.strftime('%Y-%m-%d')} and {self.max_date_time.strftime('%Y-%m-%d')}'
         self._log(f'{orig_count} rows between {date_string} ({self.num_days} days)')
 
@@ -159,7 +160,13 @@ class Regression:
         self.tags = [self.config['tag']] if self.config['tag'] else []
 
         if isinstance(self.df['Excl'].dtype, pd.StringDtype):
-            # ignore exclusion codes handled by explicit filter
+            # ignore exclusion codes handled by explicit filter (dtype will be numeric if no codes set)
+
+            # TODO this can be refactored based on generic field-based filtering (see below)
+            #  - fields can include a single-character exclusion_code
+            #  - if a filter references a field with an exclusion code and the Excl column has a string dtype, then remove that Excl
+            #  - allow_apap will not be affected, and there are other exclusion codes that are never removed
+
             if filter_config['max_leak_rate']:
                 self.df['Excl'] = self.df['Excl'].str.replace('L', '', regex=False)
             if filter_config['min_usage']:
@@ -209,7 +216,7 @@ class Regression:
             self._error(f'Duplicate Date: {date_counts.index[0]}')
 
         # convert time fields from H:MM to float hours
-        # noinspection PyTypeChecker,PyUnresolvedReferences
+        # noinspection PyTypeChecker
         def convert_time(key):
             if key in columns:
                 self.df[key] = pd.to_timedelta(self.df[key] + ':00').dt.total_seconds() / 3600
@@ -238,6 +245,17 @@ class Regression:
             self.last_pressure = self._to_valid_pressure(self.df['Pressure'].iloc[-1])
 
         # filter by config (Pressure filters apply to true values)
+        # TODO generic field-based filtering
+        #  - fields have a filter_key that is equal to the lower-case key by default
+        #       - AvgLR field sets filter_key to leak_rate
+        #  - support max_[filter_key], min_[filter_key], and [filter_key]
+        #       - min_ and max_ are inclusive (as they currently are)
+        #       - non-prefix form can take a single value (currently supported) or a list
+        #  - validate that filter fields are defined and not optional
+        #  - filter fields must be converted to numeric form
+        #       - there is an existing bug related to this, e.g. using max_leak_rate with no AvgLR field and a row with invalid data was removed
+        #  - filter fields do not need to be enabled or used as an x, y, or multi_x field, so the existing active/enabled logic will need to be refactored
+        # TODO replace allow_vcom filter with "vcom: 0"
         self._filter_config('Pressure', 'min_pressure')
         self._filter_config('Pressure', 'max_pressure')
         self._filter_config('EPR', 'min_epr')

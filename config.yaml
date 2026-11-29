@@ -24,8 +24,8 @@ filter:
   max_epr:  # maximum EPR (default 0, -1 includes all, will ignore E exclusion code if non-zero)
   min_eers:  # minimum EERS (default 0, will ignore R exclusion code if non-zero)
   max_eers:  # maximum EERS (default 0, -1 includes all, will ignore R exclusion code if non-zero)
-  allow_apap:  # optional, true to allow APAP values (ignores A exclusion code)
   allow_vcom:  # optional, true to ignore V-Com exclusion (ignores V exclusion code)
+  allow_apap:  # optional, true to allow APAP values (ignores A exclusion code)
 pressure_counts:
   enabled: false # true to show a breakdown of dates for each pressure
   max_dates: 6 # optional maximum number of dates displayed for each pressure
@@ -77,7 +77,7 @@ ard:
 # - x_field: true if used as an x field for correlation and linear regression
 # - multi_x_field: true if used as an x field for regularization (e.g. ElasticNet)
 # - discrete: true if discrete field (supports box plots)
-# - enabled: true to enable the field if y_field, x_field, and/or multi_x_field is set, false to always disable
+# - enabled: false to completely disable the field, except for filtering
 # - default: default value if not set
 fields:
   - key: IFL
