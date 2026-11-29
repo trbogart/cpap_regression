@@ -84,8 +84,9 @@ ard:
 # - multi_x_field: true if used as an x field for regularization (e.g. ElasticNet)
 # - discrete: true if discrete field (supports box plots)
 # - enabled: false to completely disable the field, except for filtering
-# - optional: true if the field may be missing (missing rows are skipped per regression, can't be filtered),
-# - default: default value if not set
+# - optional: true if the field may be missing (missing rows are skipped per regression, can't be filtered)
+# - default: default value if not set (applied after impute)
+# - impute: 'last' to fill missing values with the last known value by date (including excluded/filtered rows)
 # - filter_key: optional key used by filters (defaults to lower-case key)
 # - exclusion_code: optional single-character Excl code ignored when the field is used by a filter
 # - duration: true if the CSV value contains a duration, which may either be fractional hours or an H:MM duration
@@ -192,7 +193,7 @@ fields:
   - key: Wt # Weekly rolling weight
     name: Weight
     multi_x_field: true
-    optional: true
+    impute: last # missing values use the last known weight
     enabled: false
   - key: EPR # nights with EPR ignored by default, but see min_epr and max_epr
     x_field: true

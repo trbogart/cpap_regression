@@ -35,6 +35,7 @@ class Field:
     filter_key: str  # used for filter config: min_[filter_key], max_[filter_key], and [filter_key]
     exclusion_code: str | None  # Excl code ignored when the field is used by a filter
     duration: bool  # True if the CSV value is a H:MM duration (converted to hours)
+    impute: str | None  # 'last' to fill missing values with the last known value (by date)
 
     @property
     def active(self) -> bool:
@@ -62,8 +63,11 @@ class Field:
         if exclusion_code is not None and (not isinstance(exclusion_code, str) or len(exclusion_code) != 1):
             raise ValueError(f"Field '{key}': 'exclusion_code' must be a single character")
         duration = field_config.get('duration', False)
+        impute = field_config.get('impute')
+        if impute not in (None, 'last'):
+            raise ValueError(f"Field '{key}': 'impute' must be 'last'")
         return cls(key, name, title, plot, y_field, x_field, multi_x_field, discrete, enabled, optional, default,
-                   filter_key, exclusion_code, duration)
+                   filter_key, exclusion_code, duration, impute)
 
 
 class Regression:
@@ -125,15 +129,24 @@ class Regression:
         self.df = pd.read_csv(data_file, usecols=list(columns))
         self._check_no_data()
 
-        default_values = {field.key: field.default for field in self.loaded_fields if field.default is not None}
-        if default_values:
-            self.df.fillna(default_values, inplace=True)
-
         self.df['DateTime'] = pd.to_datetime(self.df['Date'], format='%m/%d/%Y')
         min_date = self.df['DateTime'].min()
         self.df['Day'] = (self.df['DateTime'] - min_date).dt.days
         self.df['Date'] = self.df['DateTime'].dt.strftime('%Y-%m-%d')
         self.df.sort_values(by='DateTime', inplace=True)
+
+        # impute (in date order) before any filtering, so the last known value may come from any earlier row
+        for field in self.loaded_fields:
+            if field.impute == 'last' and field.key in self.df:
+                self.df[field.key], num_imputed = self._impute_last(self.df[field.key], field.duration)
+                if num_imputed:
+                    self._log(f"Imputed {self._rows_string(num_imputed)} missing '{field.key}' with last known value")
+
+        # defaults are applied after imputing (e.g. for missing values before the first known value)
+        default_values = {field.key: field.default for field in self.loaded_fields if field.default is not None}
+        if default_values:
+            self.df.fillna(default_values, inplace=True)
+
         self.min_date_time, self.max_date_time, self.num_days = self._filter_dates()
         orig_count = len(self.df)  # initial count (to track dropped rows)
 
@@ -602,11 +615,27 @@ class Regression:
 
     @staticmethod
     def _duration_to_hours(values: pd.Series) -> pd.Series:
-        """Convert H:MM durations to float hours (invalid durations become NaN). Numeric values are unchanged."""
+        """
+        Convert durations (fractional hours or H:MM) to float hours (invalid durations become NaN).
+        Numeric columns are unchanged.
+        """
         if pd.api.types.is_numeric_dtype(values):
             return values
+        hours = pd.to_numeric(values, errors='coerce')
         durations = pd.to_timedelta(values.astype('string') + ':00', errors='coerce')
-        return durations.dt.total_seconds() / 3600
+        return hours.fillna(durations.dt.total_seconds() / 3600)
+
+    @classmethod
+    def _impute_last(cls, values: pd.Series, duration: bool = False) -> tuple[pd.Series, int]:
+        """
+        Fill missing values with the last known (valid) value, in the current row order.
+        Invalid values (e.g. '--') are not treated as missing: they become NaN so they're reported as invalid.
+        Returns the numeric values and the number of values imputed.
+        """
+        parsed = cls._duration_to_hours(values) if duration else pd.to_numeric(values, errors='coerce')
+        missing = values.isna()
+        imputed = parsed.where(~missing, parsed.ffill())
+        return imputed, int((missing & imputed.notna()).sum())
 
     # filter config keys that aren't field-based
     special_filters = {'max_days', 'min_date', 'max_date', 'allow_apap'}

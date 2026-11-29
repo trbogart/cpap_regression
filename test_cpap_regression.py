@@ -103,6 +103,12 @@ class TestField(unittest.TestCase):
         self.assertTrue(field.active)
         self.assertTrue(field.multi_y_field)
 
+    def test_impute(self):
+        self.assertIsNone(Field.from_config({'key': 'Wt'}).impute)
+        self.assertEqual(Field.from_config({'key': 'Wt', 'impute': 'last'}).impute, 'last')
+        with self.assertRaises(ValueError):
+            Field.from_config({'key': 'Wt', 'impute': 'mean'})
+
     def test_invalid_exclusion_code(self):
         for code in ('LU', '', 1):
             with self.subTest(code=code), self.assertRaises(ValueError):
@@ -123,6 +129,34 @@ class TestDurationToHours(unittest.TestCase):
     def test_numeric_unchanged(self):
         values = pd.Series([7.5, 6.0])
         self.assertIs(Regression._duration_to_hours(values), values)
+
+    def test_mixed_fractional_hours_and_h_mm(self):
+        hours = Regression._duration_to_hours(pd.Series(['7.5', '6:15', '8']))
+        self.assertEqual(list(hours), [7.5, 6.25, 8.0])
+
+
+class TestImputeLast(unittest.TestCase):
+    def test_fills_with_last_known_value(self):
+        values, count = Regression._impute_last(pd.Series([210.0, None, None, 208.5, None]))
+        self.assertEqual(list(values), [210.0, 210.0, 210.0, 208.5, 208.5])
+        self.assertEqual(count, 3)
+
+    def test_leading_missing_not_filled(self):
+        values, count = Regression._impute_last(pd.Series([None, 210.0, None]))
+        self.assertTrue(math.isnan(values.iloc[0]))
+        self.assertEqual(values.iloc[2], 210.0)
+        self.assertEqual(count, 1)
+
+    def test_invalid_values_not_filled_or_used(self):
+        values, count = Regression._impute_last(pd.Series(['210', '--', None]))
+        self.assertTrue(math.isnan(values.iloc[1]))  # invalid stays invalid (reported later)
+        self.assertEqual(values.iloc[2], 210.0)  # last *valid* value
+        self.assertEqual(count, 1)
+
+    def test_duration(self):
+        values, count = Regression._impute_last(pd.Series(['7:30', None, '6:00']), duration=True)
+        self.assertEqual(list(values), [7.5, 7.5, 6.0])
+        self.assertEqual(count, 1)
 
 
 class TestValidPressure(unittest.TestCase):
@@ -304,6 +338,58 @@ class TestEpap(RegressionTestCase):
         fields = BASE_FIELDS + [{'key': 'EPAP', 'x_field': True}]
         regression = self.build(fields=fields)
         self.assertFalse(regression._is_field_enabled('EPAP'))
+
+
+class TestImputeField(RegressionTestCase):
+    fields = BASE_FIELDS + [{'key': 'Wt', 'multi_x_field': True, 'impute': 'last'}]
+
+    def build_wt(self, wt: list, **kwargs) -> Regression:
+        rows = kwargs.pop('rows', None) or make_rows(len(wt))
+        for row, value in zip(rows, wt):
+            row['Wt'] = value
+        return self.build(rows=rows, fields=kwargs.pop('fields', self.fields), **kwargs)
+
+    def test_missing_values_imputed(self):
+        regression = self.build_wt([210.0, '', '', 208.0, ''])
+        self.assertEqual(list(regression.df['Wt']), [210.0, 210.0, 210.0, 208.0, 208.0])
+        self.assertIn("Imputed 3 rows missing 'Wt' with last known value", self.output)
+
+    def test_imputed_in_date_order(self):
+        rows = make_rows(3)
+        rows.reverse()  # CSV not in date order
+        regression = self.build_wt([None, 208.0, 210.0], rows=rows)
+        self.assertEqual(list(regression.df['Wt']), [210.0, 208.0, 208.0])
+
+    def test_uses_value_from_excluded_row(self):
+        rows = make_rows(3, Excl=['D', '', ''])
+        regression = self.build_wt([210.0, '', 208.0], rows=rows)
+        self.assertEqual(self.dates(regression), ['2026-01-02', '2026-01-03'])
+        self.assertEqual(list(regression.df['Wt']), [210.0, 208.0])
+
+    def test_uses_value_before_min_date(self):
+        regression = self.build_wt([210.0, '', 208.0], filters={'min_date': '2026-01-02'})
+        self.assertEqual(list(regression.df['Wt']), [210.0, 208.0])
+
+    def test_leading_missing_is_invalid(self):
+        with self.assertRaises(SystemExit):
+            self.build_wt(['', 210.0, ''])
+        self.assertIn("Invalid data in 1 row", self.output)
+        self.assertIn("in column 'Wt'", self.output)
+
+    def test_leading_missing_uses_default(self):
+        fields = BASE_FIELDS + [{'key': 'Wt', 'multi_x_field': True, 'impute': 'last', 'default': 200.0}]
+        regression = self.build_wt(['', 210.0, ''], fields=fields)
+        self.assertEqual(list(regression.df['Wt']), [200.0, 210.0, 210.0])
+
+    def test_invalid_value_is_still_invalid(self):
+        with self.assertRaises(SystemExit):
+            self.build_wt([210.0, '--', ''])
+        self.assertIn("Invalid data in 1 row", self.output)
+
+    def test_not_imputed_when_field_not_loaded(self):
+        fields = BASE_FIELDS + [{'key': 'Wt', 'multi_x_field': True, 'impute': 'last', 'enabled': False}]
+        regression = self.build_wt([210.0, ''], fields=fields)
+        self.assertNotIn('Wt', regression.df)
 
 
 class TestRepoConfig(unittest.TestCase):
