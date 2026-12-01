@@ -769,15 +769,11 @@ class Regression:
 
                 if self.config['r2']['linear']['display']:
                     r2_scores = [(y_field, r2_linear) for y_field, (_, r2_linear, _) in field_corr_and_r2_scores]
-                    r2_prefix = 'Adjusted ' if self._is_r2_adjusted(1) else ''
-                    self._print_r2(f'{r2_prefix}Linear', x_field, r2_scores, k=1)
+                    self._print_r2(x_field, r2_scores, k=1)
                 if self.config['r2']['quadratic']['display'] and calculate_quadratic:
                     r2_scores = [(y_field, r2_quadratic) for y_field, (_, _, r2_quadratic) in field_corr_and_r2_scores
                                  if r2_quadratic is not None]
-                    r2_prefix = 'Adjusted ' if self._is_r2_adjusted(2) else ''
-                    regression_type = f'{r2_prefix}Quadratic'
-
-                    self._print_r2(regression_type, x_field, r2_scores, k=2)
+                    self._print_r2(x_field, r2_scores, k=2)
 
     def _print_correlation_summary(self,
                                    field: Field | None = None,
@@ -797,7 +793,7 @@ class Regression:
 
         self._log(f'\n{' '.join(s)}')
 
-    def _print_r2(self, regression_type: str, field: Field, r2_scores: list[tuple[Field, float]], k: int):
+    def _print_r2(self, field: Field, r2_scores: list[tuple[Field, float]], k: int):
         num_scores = self.config['r2']['num_scores']
         min_score = self.config['r2']['min_score']
 
@@ -806,7 +802,7 @@ class Regression:
             s.append('Adjusted')
         if num_scores:
             s.append(f'Top {num_scores}')
-        s.append(regression_type)
+        s.append('Linear' if k == 1 else 'Quadratic')
         s.append(f'R² scores')
         if min_score:
             s.append(f'≥ {min_score}')
