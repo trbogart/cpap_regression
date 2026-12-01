@@ -150,7 +150,7 @@ class Regression:
         self.min_date_time, self.max_date_time, self.num_days = self._filter_dates()
         orig_count = len(self.df)  # initial count (to track dropped rows)
 
-        # Dates have to be known before opening log file (ignoring value filtering)
+        # Dates have to be known before creating log file
         if self.config['stats']['enabled'] and self.config['save_logs']:
             self.log_file = open(self._log_filename(), 'w')
         else:
@@ -793,7 +793,7 @@ class Regression:
         else:
             s.append('between all enabled fields')  # for all_correlations
         if min_correlation:
-            s.append(f'with magnitude > {min_correlation}')
+            s.append(f'with magnitude ≥ {min_correlation}')
 
         self._log(f'\n{' '.join(s)}')
 
@@ -807,7 +807,7 @@ class Regression:
         s.append(regression_type)
         s.append(f'R² scores')
         if min_score:
-            s.append(f'> {min_score}')
+            s.append(f'≥ {min_score}')
             s.append(f'for {field.name}')
 
         self._log(f'\n{' '.join(s)}')
@@ -974,7 +974,7 @@ class Regression:
         config = self.config['bayesian_ridge']
         if config['enabled']:
             min_weight = config['min_weight'] if config['min_weight'] else 0
-            self._log(f'\nBayesian Ridge weights with magnitude > {min_weight}:')
+            self._log(f'\nBayesian Ridge weights with magnitude ≥ {min_weight}:')
             for y_field in self.multi_y_fields:
                 xy = self._multi_xy(y_field)
                 if xy is None:
@@ -986,7 +986,7 @@ class Regression:
         config = self.config['ard']
         if config['enabled']:
             min_weight = config['min_weight'] if config['min_weight'] else 0
-            self._log(f'\nARD weights with magnitude > {min_weight}:')
+            self._log(f'\nARD weights with magnitude ≥ {min_weight}:')
             for y_field in self.multi_y_fields:
                 xy = self._multi_xy(y_field)
                 if xy is None:

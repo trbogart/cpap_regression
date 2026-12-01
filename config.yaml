@@ -27,7 +27,7 @@ filter:
   # Filters are applied in the order listed.
   min_pressure:  # optional min Pressure (filters true values)
   max_pressure:  # optional max Pressure (filters true values)
-  max_leak_rate: 2.0  # optional max AvgLR (L/min, ignores L exclusion code if set)
+  max_leak_rate: 1.0  # optional max AvgLR (L/min, ignores L exclusion code if set)
   min_usage: 6.0 # optional min Usage (hrs, ignores U exclusion code if set)
   epr: 0 # optional allowed EPR value(s), e.g. '*' or [0, 1, 2, 3] for all (ignores E exclusion code if set)
   eers: 0 # optional allowed EERS value(s), e.g. '*' for all (ignores R exclusion code if set)
@@ -37,7 +37,7 @@ pressure_counts:
   max_dates: 6 # optional maximum number of dates displayed for each pressure
   pressure_date_correlation: true # true to display pressure/date correlation
 next_pressure:
-  enabled: true # true to enable recommending next pressure (choose the lowest adjusted pressure count)
+  enabled: false # true to enable recommending next pressure (choose the lowest adjusted pressure count)
   last_pressure_boost: 0 # optional boost for most recent pressure (positive number reduces adjusted count, making it more likely to be selected)
   random_sigma: 0.2 # optional sigma used to randomly adjust counts (low value for tie-breaker, larger value for more randomization)
   pressure_boosts: # dictionary of pressure boosts (positive number reduces adjusted count)
