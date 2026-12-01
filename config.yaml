@@ -146,17 +146,18 @@ fields:
     plot: true
   - key: BFR
     name: Brief Flow Reduction
+    title: Brief Flow Reduction (50% for 8s)
     y_field: true
     plot: true
   - key: PC
-    name: Pulse Changes
-    title: Pulse Changes (10 bpm) / hour
+    name: Pulse Changes / Hr
+    title: Pulse Changes (10 bpm) / Hr
     y_field: true
     plot: false
     optional: true # requires oximetry, not present all nights
   - key: SD
-    name: SpO2 Drops
-    title: SpO2 Drops (3%) / hour
+    name: SpO2 Drops / Hr
+    title: SpO2 Drops (3%) / Hr
     y_field: true
     plot: false
     optional: true # requires oximetry, not present all nights
@@ -168,8 +169,12 @@ fields:
     name: Periodicity
     y_field: true
     plot: true
-  - key: RPI
-    name: Restless Periods / hour
+  - key: RP
+    name: Restless Periods / Hr
+    y_field: true
+    plot: true
+  - key: Aw
+    name: Awakenings / Hr
     y_field: true
     plot: true
   - key: AvgLR # Average leak rage (L/min, CPAP)
