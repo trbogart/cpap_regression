@@ -767,17 +767,17 @@ class Regression:
                         if not min_correlation or abs(correlation) >= min_correlation:
                             self._log(f'- {field.name}: {self._get_correlation_string(correlation)}')
 
-                r2_prefix = 'Adjusted ' if self.config['r2']['adjusted'] else ''
-
-                if self.config['r2']['linear']:
+                if self.config['r2']['linear']['display']:
                     r2_scores = [(y_field, r2_linear) for y_field, (_, r2_linear, _) in field_corr_and_r2_scores]
-                    self._print_r2(f'{r2_prefix}Linear', x_field, r2_scores)
-                if self.config['r2']['quadratic'] and calculate_quadratic:
+                    r2_prefix = 'Adjusted ' if self._is_r2_adjusted(1) else ''
+                    self._print_r2(f'{r2_prefix}Linear', x_field, r2_scores, k=1)
+                if self.config['r2']['quadratic']['display'] and calculate_quadratic:
                     r2_scores = [(y_field, r2_quadratic) for y_field, (_, _, r2_quadratic) in field_corr_and_r2_scores
                                  if r2_quadratic is not None]
+                    r2_prefix = 'Adjusted ' if self._is_r2_adjusted(2) else ''
                     regression_type = f'{r2_prefix}Quadratic'
 
-                    self._print_r2(regression_type, x_field, r2_scores)
+                    self._print_r2(regression_type, x_field, r2_scores, k=2)
 
     def _print_correlation_summary(self,
                                    field: Field | None = None,
@@ -797,11 +797,13 @@ class Regression:
 
         self._log(f'\n{' '.join(s)}')
 
-    def _print_r2(self, regression_type: str, field: Field, r2_scores: list[tuple[Field, float]]):
+    def _print_r2(self, regression_type: str, field: Field, r2_scores: list[tuple[Field, float]], k: int):
         num_scores = self.config['r2']['num_scores']
         min_score = self.config['r2']['min_score']
 
         s = []
+        if self._is_r2_adjusted(k):
+            s.append('Adjusted')
         if num_scores:
             s.append(f'Top {num_scores}')
         s.append(regression_type)
@@ -839,9 +841,14 @@ class Regression:
         elif print_none:
             self._log(f'{prefix}None')
 
+    def _is_r2_adjusted(self, k: int) -> bool:
+        assert k in (1, 2)
+        config = self.config['r2']['linear'] if k == 1 else self.config['r2']['quadratic']
+        return config['adjusted']
+
     def _r2_score(self, y, y_pred, k: int) -> float:
         r2 = r2_score(y, y_pred)
-        if self.config['r2']['adjusted']:
+        if self._is_r2_adjusted(k):
             n = len(y)
             if n - k - 1 <= 0:
                 return float('nan')
@@ -895,11 +902,12 @@ class Regression:
             if plot_linear or plot_quadratic:
                 def show_plot(tags: list[str] | None = None):
                     title_lines = [f'{y_field.title} vs. {x_field.title}']
-                    r2_prefix = 'adjusted ' if self.config['r2']['adjusted'] else ''
-                    metrics = [f'correl = {r:.3f}', f'{r2_prefix}linear R² = {r2_linear:.3f}']
+                    linear_r2_prefix = 'adjusted ' if self._is_r2_adjusted(1) else ''
+                    metrics = [f'r = {r:.3f}', f'{linear_r2_prefix}linear R² = {r2_linear:.3f}']
                     if plot_quadratic:
-                        metrics.append(f'{r2_prefix}quadratic R² = {r2_quadratic:.3f}')
-                    title_lines.append(', '.join(metrics))
+                        quadratic_r2_prefix = 'adjusted ' if self._is_r2_adjusted(2) else ''
+                        metrics.append(f'{quadratic_r2_prefix}quadratic R² = {r2_quadratic:.3f}')
+                    title_lines.append('\n'.join(metrics))
 
                     plt.xlabel(f'{x_field.name}')
                     plt.ylabel(y_field.name)
@@ -918,8 +926,9 @@ class Regression:
                 plt.scatter(x, y)
 
                 polyline = np.linspace(x.min(), x.max(), 100)
-                # linear regression
-                plt.plot(polyline, poly1(polyline), color='blue')
+                # plot linear regression as dashed line if plot_quadratic but not plot_linear
+                linear_linestyle = 'solid' if plot_linear else 'dashed'
+                plt.plot(polyline, poly1(polyline), color='blue', linestyle=linear_linestyle)
 
                 # quadratic regression
                 if plot_quadratic:

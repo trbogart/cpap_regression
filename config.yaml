@@ -3,7 +3,7 @@ tag: # optional tag for saved files
 save_logs: false # save logs (unless stats are disabled)
 seed: 42 # random seed
 pressure_buckets: # valid pressures are offset plus an integer multiple of size (Pressure converted to nearest after filtering)
-  size: 0.4 # Optional bucket size (default 0.2). Increase to bucket stats or ignore pressures for next_pressure.
+  size:  # Optional bucket size (default 0.2). Increase to bucket stats or ignore pressures for next_pressure.
   offset:  # Optional offset (default 0.0)
 stats:
   enabled: true # false to disable all stats and log file
@@ -32,6 +32,7 @@ filter:
   epr: 0 # optional allowed EPR value(s), e.g. '*' or [0, 1, 2, 3] for all (ignores E exclusion code if set)
   eers: 0 # optional allowed EERS value(s), e.g. '*' for all (ignores R exclusion code if set)
   vcom: 0 # optional allowed V-Com value(s), e.g. '*' or [0, 1] for all (ignores V exclusion code if set)
+  cc: '*' # optional allowed cervical collar value(s), e.g. '*' or [0, 1] for all
 pressure_counts:
   enabled: false # true to show a breakdown of dates for each pressure
   max_dates: 6 # optional maximum number of dates displayed for each pressure
@@ -52,16 +53,19 @@ correlation:
   num_correlations:  # optional number of correlations to display for field in x_fields (null to display all)
   min_correlation: 0.4 # optional minimum correlation to display (default 0)
 r2:
-  linear: true # true to display linear R² scores
-  quadratic: true # true to display quadratic R² scores
-  adjusted: false # true to use adjusted R²
+  linear:
+    display: true # true to display a list linear R² scores (will still be shown on plots if false)
+    adjusted: false # true to use adjusted R² score for linear
+  quadratic:
+    display: true # true to display quadratic R² scores (will still be shown on plots if false)
+    adjusted: true # true to use quadratic R² score for linear
   num_scores:  # optional number of R² scores to display for field in x_fields (null to display all)
   min_score: 0.4 # optional minimum correlation to display (default 0)
 plot:
   enabled: true # true to enable plotting when enabled for both x and y fields
   box: false # true for box plot
   linear: true # true to plot scatter plot and linear regression
-  quadratic: true # include plot scatter plot and quadratic regression (combined with linear if both are true)
+  quadratic: false # include plot scatter plot and quadratic regression (combined with linear if both are true)
   min_r2: 0.4 # optional min R² score (either linear or quadratic) to display graphs
   save: false # save plots
 elastic_net:
