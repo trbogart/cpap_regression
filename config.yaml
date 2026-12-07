@@ -30,7 +30,6 @@ filter:
   max_leak_rate: 1.0  # optional max AvgLR (L/min, ignores L exclusion code if set)
   min_usage: 6.0 # optional min Usage (hrs, ignores U exclusion code if set)
   epr: 0 # optional allowed EPR value(s), e.g. '*' or [0, 1, 2, 3] for all (ignores E exclusion code if set)
-  eers: 0 # optional allowed EERS value(s), e.g. '*' for all (ignores R exclusion code if set)
   vcom: 0 # optional allowed V-Com value(s), e.g. '*' or [0, 1] for all (ignores V exclusion code if set)
   cc: '*' # optional allowed cervical collar value(s), e.g. '*' or [0, 1] for all
 pressure_counts:
@@ -215,12 +214,6 @@ fields:
     x_field: true
     multi_x_field: false # may not include both EPR and EPAP as multi_x_fields, as it will cause unpredictable results
     discrete: false # could be discrete for CPAP, but leaving continuous for future bilevel support
-  - key: EERS # nights with EERS ignored by default, see min_eers and max_eers
-    multi_x_field: true
-    default: 0
-    discrete: true
-    enabled: false
-    exclusion_code: R
   - key: CC
     name: Cervical Collar
     multi_x_field: true
