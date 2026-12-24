@@ -62,7 +62,7 @@ class RegressionTestCase(unittest.TestCase):
             'fields': fields if fields is not None else BASE_FIELDS,
         }
         config.update(config_overrides)
-        config_path = os.path.join(self.tmp.name, 'config.yaml')
+        config_path = os.path.join(self.tmp.name, 'bilevel.yaml')
         with open(config_path, 'w') as file:
             yaml.safe_dump(config, file)
 

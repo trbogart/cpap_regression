@@ -149,7 +149,7 @@ class Regression:
         min_date = self.df['DateTime'].min()
         self.df['Day'] = (self.df['DateTime'] - min_date).dt.days
         self.df['Date'] = self.df['DateTime'].dt.strftime('%Y-%m-%d')
-        self.df.sort_values(by='DateTime', inplace=True)
+        self.df = self.df.sort_values(by='DateTime')
 
         # impute (in date order) before any filtering, so the last known value may come from any earlier row
         for field in self.loaded_fields:
@@ -208,7 +208,7 @@ class Regression:
             self._filter(filtered_df, "with 'Excl'")
 
         # drop Excl, no longer needed
-        self.df.drop(columns='Excl', inplace=True)
+        self.df = self.df.drop(columns='Excl')
 
         self.df['Pressure'] = pd.to_numeric(self.df['Pressure'], errors='coerce')
         filtered_df = self.df.dropna(subset=['Pressure'])
