@@ -287,7 +287,7 @@ class Regression:
         self.deferred_logs.clear()
 
         date_string = f'{self.min_date_time.strftime('%Y-%m-%d')} and {self.max_date_time.strftime('%Y-%m-%d')}'
-        self._log(f'{orig_count} rows between {date_string} ({self.num_days} days)')
+        self._log(f'N={orig_count} between {date_string} ({self.num_days} days)')
 
         if orig_count < self.num_days:
             actual_dates = set(self.df['DateTime'])
@@ -378,6 +378,9 @@ class Regression:
         # strip outliers (if enabled)
         self._outliers()
 
+        # fields (and descriptions) with only 1 value after filtering
+        self.single_values: dict[Field, str] = {}
+
         # replace encoded fields with value fields, after filtering so only remaining values are used
         self._create_value_fields(value_field_keys)
 
@@ -387,6 +390,8 @@ class Regression:
             if num_ps_values < 2:
                 self._log(f"Disabled 'EPAP': requires at least 2 'PS' values (found {num_ps_values})")
                 self._disable_field('EPAP')
+
+        self._disable_single_value_fields()
 
         # only applied filters (ignored if Pressure is disabled)
         filter_values = {config_key: value for _, config_key, _, value in self.filters}
@@ -482,7 +487,10 @@ class Regression:
 
             # may replace the base field if a value field uses the same key
             self.df = self.df.drop(columns=base_field.key)
-            constant_names = []
+            if column.nunique(dropna=False) < 2:
+                # every value field would also have only 1 value
+                self._add_single_value(base_field, column)
+                continue
             multi_x_keys = []
             for codes, value_field in value_fields:
                 if not value_field.active:
@@ -492,21 +500,34 @@ class Regression:
                     matches |= unmapped
                 if None in codes:
                     matches |= column.isna()
-                if matches.nunique() < 2:
-                    constant_names.append(value_field.name)
-                    continue
                 self.df[value_field.key] = matches.astype(float)
                 new_fields.append(value_field)
                 if value_field.multi_x_field:
                     multi_x_keys.append(value_field.key)
 
-            if constant_names:
-                self._log(f"Skipped '{base_field.name}' fields with only 1 value: {', '.join(constant_names)}")
             # if exactly one value field is set for every row, each is determined by the others
             if len(multi_x_keys) > 1 and self.df[multi_x_keys].sum(axis=1).eq(1).all():
                 self._log(f"Warning: '{base_field.name}' fields with 'multi_x_field' are collinear, "
                           f"remove it from one to use as the baseline: {', '.join(multi_x_keys)}")
         self._set_enabled_fields(self.enabled_fields + new_fields)
+
+    def _add_single_value(self, field: Field, column: pd.Series):
+        values = column.dropna().unique()
+        if len(values) == 0:
+            value = 'missing'
+        else:
+            value = values[0] if isinstance(values[0], str) else f'{values[0]:g}'
+        self.single_values[field] = f'{self._field_string(field)} = {value}'
+
+    def _disable_single_value_fields(self):
+        """Log all fields used for statistics or filtering with only 1 value, and exclude them from statistics."""
+        for field in dict.fromkeys(self.enabled_fields + self.filter_fields):
+            # encoded fields with value fields have already been replaced
+            if not field.has_value_fields and self.df[field.key].nunique() < 2:
+                self._add_single_value(field, self.df[field.key])
+        if self.single_values:
+            self._log(f'\nFields with only 1 value: {', '.join(sorted(self.single_values.values()))}')
+            self._set_enabled_fields([field for field in self.enabled_fields if field not in self.single_values])
 
     def _filter(self, filtered_df: DataFrame, desc: str):
         if len(filtered_df) != len(self.df):
@@ -537,7 +558,8 @@ class Regression:
     def run(self):
         date_string = f'{self.df.at[self.df.index[0], 'Date']} and {self.df.at[self.df.index[-1], 'Date']}'
         self._log()
-        self._log(f'N={len(self.df)} ({100 * len(self.df) / self.num_days:.1f}%) between {date_string}')
+        self._log_fields()
+        self._log(f'\nN={len(self.df)} ({100 * len(self.df) / self.num_days:.1f}%) between {date_string}')
         self._pressure_counts()
         self._stats()
         self._next_pressure()
@@ -553,6 +575,9 @@ class Regression:
             # Correlations, linear, and quadratic regressions
             self._linear_quadratic()
 
+            if not self.multi_x_fields:
+                return  # nothing to regularize
+
             # Elastic Net to regularize multi_x_fields
             self._elastic_net()
 
@@ -561,6 +586,17 @@ class Regression:
 
             # ARD Regression to regularize multi_x_fields
             self._ard()
+
+    @staticmethod
+    def _field_string(field: Field, include_name: bool = False) -> str:
+        """Key, plus the name in parentheses if different and include_name is true."""
+        return field.key if not include_name or field.name == field.key else f'{field.key} ({field.name})'
+
+    def _log_fields(self):
+        """List the fields used for statistics."""
+        for desc, fields in (('Y', self.y_fields), ('X', self.x_fields), ('Multi X', self.multi_x_fields)):
+            names = [self._field_string(field) for field in fields]
+            self._log(f'{desc} fields: {', '.join(sorted(names)) or 'None'}')
 
     def _pressure_counts(self):
         def print_summary(df, prefix: str = ''):
@@ -970,38 +1006,35 @@ class Regression:
         min_correlation = self.config['correlation']['min_correlation']
 
         for x_field in self.x_fields:
-            # distinct non-missing values (a degree d fit needs at least d + 1)
+            # distinct non-missing values (at least 2, but a degree d fit needs at least d + 1)
             num_x_values = self.df[x_field.key].nunique()
-            if num_x_values < 2:
-                self._log(f'\nSkip {x_field.name}: only 1 value')
-            else:
-                calculate_quadratic = num_x_values >= 3
-                field_corr_and_r2_scores = []
-                for y_field in self.y_fields:
-                    if x_field != y_field:
-                        result = self._linear_quadratic_field(y_field, x_field)
-                        if result is not None:
-                            field_corr_and_r2_scores.append((y_field, result))
-                if self.config['correlation']['enabled']:
-                    fields_and_correlations = [(y_field, corr) for y_field, (corr, _, _) in field_corr_and_r2_scores]
-                    fields_and_correlations.sort(key=lambda x: abs(x[1]), reverse=True)
+            calculate_quadratic = num_x_values >= 3
+            field_corr_and_r2_scores = []
+            for y_field in self.y_fields:
+                if x_field != y_field:
+                    result = self._linear_quadratic_field(y_field, x_field)
+                    if result is not None:
+                        field_corr_and_r2_scores.append((y_field, result))
+            if self.config['correlation']['enabled']:
+                fields_and_correlations = [(y_field, corr) for y_field, (corr, _, _) in field_corr_and_r2_scores]
+                fields_and_correlations.sort(key=lambda x: abs(x[1]), reverse=True)
 
-                    self._print_correlation_summary(field=x_field,
-                                                    num_correlations=num_correlations,
-                                                    min_correlation=min_correlation)
-                    if num_correlations:
-                        fields_and_correlations = fields_and_correlations[:num_correlations]
-                    for field, correlation in fields_and_correlations:
-                        if not min_correlation or abs(correlation) >= min_correlation:
-                            self._log(f'- {field.name}: {self._get_correlation_string(correlation)}')
+                self._print_correlation_summary(field=x_field,
+                                                num_correlations=num_correlations,
+                                                min_correlation=min_correlation)
+                if num_correlations:
+                    fields_and_correlations = fields_and_correlations[:num_correlations]
+                for field, correlation in fields_and_correlations:
+                    if not min_correlation or abs(correlation) >= min_correlation:
+                        self._log(f'- {field.name}: {self._get_correlation_string(correlation)}')
 
-                if self.config['r2']['linear']['display']:
-                    r2_scores = [(y_field, r2_linear) for y_field, (_, r2_linear, _) in field_corr_and_r2_scores]
-                    self._print_r2(x_field, r2_scores, k=1)
-                if self.config['r2']['quadratic']['display'] and calculate_quadratic:
-                    r2_scores = [(y_field, r2_quadratic) for y_field, (_, _, r2_quadratic) in field_corr_and_r2_scores
-                                 if r2_quadratic is not None]
-                    self._print_r2(x_field, r2_scores, k=2)
+            if self.config['r2']['linear']['display']:
+                r2_scores = [(y_field, r2_linear) for y_field, (_, r2_linear, _) in field_corr_and_r2_scores]
+                self._print_r2(x_field, r2_scores, k=1)
+            if self.config['r2']['quadratic']['display'] and calculate_quadratic:
+                r2_scores = [(y_field, r2_quadratic) for y_field, (_, _, r2_quadratic) in field_corr_and_r2_scores
+                             if r2_quadratic is not None]
+                self._print_r2(x_field, r2_scores, k=2)
 
     def _print_correlation_summary(self,
                                    field: Field | None = None,

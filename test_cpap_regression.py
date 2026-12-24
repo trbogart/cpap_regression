@@ -385,7 +385,7 @@ class TestValueFields(RegressionTestCase):
                                                               {'value': '*', 'key': 'Other'}],
                                       filters={'mask': 'A'})
         self.assertEqual(self.x_keys(regression), [])
-        self.assertIn("Skipped 'Mask' fields with only 1 value: Mask A, Mask D, Other", self.output)
+        self.assertIn("\nFields with only 1 value: Mask = A", self.output)
 
     def test_collinear_warning(self):
         values = [{'value': 'A', 'multi_x_field': True}, {'value': '*', 'key': 'Other', 'multi_x_field': True}]
@@ -432,6 +432,54 @@ class TestValueFields(RegressionTestCase):
                         {'create_fields_for_unknown_encoded_values': True, 'multi_x_field': True}):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 Field.from_config({'key': 'Mask', **options})
+
+
+class TestSingleValueFields(RegressionTestCase):
+    def test_logged_once_and_disabled(self):
+        rows = make_rows(3, AvgLR=[0.5] * 3, Usage=['7:30'] * 3, PC=[''] * 3, Mask=['A', 'B', 'A'])
+        fields = BASE_FIELDS[:2] + [
+            {'key': 'AvgLR', 'name': 'Leak', 'multi_x_field': True},
+            {'key': 'Usage', 'duration': True},  # only used for filtering
+            {'key': 'PC', 'y_field': True, 'optional': True},
+            {'key': 'Mask', 'encoded_values': [{'value': 'A'}, {'value': 'B'}, {'value': 'C'}]},
+        ]
+        regression = self.build(rows=rows, fields=fields, filters={'max_avglr': 1, 'min_usage': 6})
+        self.assertIn('Fields with only 1 value: AvgLR = 0.5, Mask C = 0, PC = missing, Usage = 7.5\n',
+                      self.output)
+        self.assertEqual(self.output.count('only 1 value'), 1)
+        self.assertEqual([field.key for field in regression.enabled_fields], ['CAI', 'Pressure', 'Mask A', 'Mask B'])
+
+    def test_checked_after_filtering(self):
+        rows = make_rows(4, Mask=['A', 'B', 'A', 'B'])
+        fields = BASE_FIELDS + [{'key': 'Mask', 'encoded': True}]
+        self.build(rows=rows, fields=fields, filters={'mask': '*'})
+        self.assertNotIn('only 1 value', self.output)
+        self.build(rows=rows, fields=fields, filters={'mask': 'B'})
+        self.assertLess(self.output.index("for 'mask' (B)"), self.output.index('Fields with only 1 value: Mask = B'))
+
+    def test_unused_field_not_logged(self):
+        self.build()  # PS only has 1 value, but isn't used
+        self.assertNotIn('only 1 value', self.output)
+
+
+class TestLogFields(RegressionTestCase):
+    def log_fields(self, fields: list[dict]) -> list[str]:
+        regression = self.build(fields=fields)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            regression._log_fields()
+        return out.getvalue().strip().splitlines()
+
+    def test_name_only_if_different(self):
+        fields = [{'key': 'CAI', 'y_field': True}, {'key': 'PC', 'name': 'Pulse', 'y_field': True},
+                  {'key': 'Pressure', 'x_field': True}, {'key': 'AvgLR', 'name': 'Leak', 'multi_x_field': True},
+                  {'key': 'Usage', 'duration': True}]
+        self.assertEqual(self.log_fields(fields), ['Y fields: CAI, PC', 'X fields: Pressure',
+                                                   'Multi X fields: AvgLR'])
+
+    def test_no_fields(self):
+        self.assertEqual(self.log_fields([{'key': 'CAI', 'y_field': True}])[1:],
+                         ['X fields: None', 'Multi X fields: None'])
 
 
 class TestDisabledFieldFilters(RegressionTestCase):
