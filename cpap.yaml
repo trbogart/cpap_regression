@@ -25,16 +25,16 @@ filter:
   # Filter fields must be defined in fields and not optional (use default value instead).
   # Filters on disabled fields are ignored (including their exclusion_code, so rows with that code are excluded).
   # Setting a filter on a field with an exclusion_code ignores that code in the Excl column.
-  # Do not filter a column by default, but rows may still be excluded by an exclusion code
-  # Use '*' to include all values, regardless of whether an exclusion code is used.
+  # Columns are not filtered by default, but rows may still be excluded by an exclusion code.
+  # Use '*' to include all values, regardless of whether there is a corresponding exclusion code.
   # Filters are applied in the order listed.
   min_pressure:  # optional min Pressure/IPAP
   max_pressure:  # optional max Pressure/IPAP
   max_leak_rate: 0.5  # optional max AvgLR (L/min), L exclusion code
   min_usage: 6.5 # optional min Usage (hrs), U exclusion code
   ps:  # optional allowed PS/EPR value(s), E exclusion code (never set with bilevel)
-  cc:  # optional allowed cervical collar value(s) (default 0, '*' or [0, 1] for all)
-  ns:  # optional allowed night shift value(s) (default 0, '*' or [0, 1] for all)
+  cc:  # optional allowed cervical collar value(s), no exclusion code
+  ns:  # optional allowed night shift value(s), no exclusion code
 pressure_counts:
   enabled: false # true to show a breakdown of dates for each pressure
   max_dates: 6 # optional maximum number of dates displayed for each pressure
@@ -213,13 +213,13 @@ fields:
     discrete: true # Will be rounded to nearest pressure bucket for APAP
     x_field: true
     multi_x_field: true
-  - key: Wt # Weekly rolling weight
+  - key: Wt # Weekly rolling weight (for long-term regression)
     name: Weight
     multi_x_field: true
     impute: last # missing values use the last known weight
     enabled: false
   - key: PS # Pressure support (Pressure - EPAP), nights with PS ignored by default, see ps filter
-    column: EPR # EPR for CPAP, PS for bilevel
+    column: PS # EPR for CPAP, PS for bilevel
     x_field: true
     multi_x_field: true # may not include both PS and EPAP as multi_x_fields, as it will cause unpredictable results
     default: 0
