@@ -16,7 +16,7 @@ BASE_FIELDS = [
     {'key': 'Pressure', 'x_field': True, 'discrete': True},
     {'key': 'AvgLR', 'filter_key': 'leak_rate', 'exclusion_code': 'L', 'enabled': False},
     {'key': 'Usage', 'duration': True, 'exclusion_code': 'U', 'enabled': False},
-    {'key': 'EPR', 'default': 0, 'exclusion_code': 'E', 'enabled': False},
+    {'key': 'PS', 'column': 'EPR', 'default': 0, 'exclusion_code': 'E', 'enabled': False},
     {'key': 'PC', 'y_field': True, 'optional': True},
 ]
 
@@ -265,8 +265,8 @@ class TestExclusionCodes(RegressionTestCase):
 
     def test_default_applied_to_filter_field(self):
         rows = make_rows(3, Excl=['', 'E', 'E'], EPR=['', 1, 2])
-        regression = self.build(rows=rows, filters={'epr': [0, 2]})
-        self.assertEqual(list(regression.df['EPR']), [0, 2])
+        regression = self.build(rows=rows, filters={'ps': [0, 2]})
+        self.assertEqual(list(regression.df['PS']), [0, 2])
 
 
 class TestFilterValidation(RegressionTestCase):
@@ -314,30 +314,77 @@ class TestFilterValidation(RegressionTestCase):
 
 class TestEpap(RegressionTestCase):
     fields = BASE_FIELDS[:4] + [
-        {'key': 'EPR', 'default': 0, 'exclusion_code': 'E', 'multi_x_field': True},
+        {'key': 'PS', 'column': 'EPR', 'default': 0, 'exclusion_code': 'E', 'multi_x_field': True},
         {'key': 'EPAP', 'x_field': True},
     ]
 
-    def test_epr_and_epap_multi_x_conflict(self):
+    def test_ps_and_epap_multi_x_conflict(self):
         fields = self.fields[:-1] + [{'key': 'EPAP', 'multi_x_field': True}]
         self.assertBuildFails("may not both be enabled with 'multi_x_field'", fields=fields)
 
     def test_epap_calculated_when_missing(self):
         rows = make_rows(3, Excl=['E', 'E', 'E'], EPR=[1, 2, 3])
-        regression = self.build(rows=rows, fields=self.fields, filters={'epr': '*'})
+        regression = self.build(rows=rows, fields=self.fields, filters={'ps': '*'})
         self.assertIn("'EPAP' not in data file", self.output)
         self.assertEqual(list(regression.df['EPAP'].round(6)), [6.0, 5.2, 4.4])
         self.assertTrue(regression._is_field_enabled('EPAP'))
 
-    def test_epap_disabled_with_single_epr_value(self):
+    def test_epap_disabled_with_single_ps_value(self):
         regression = self.build(fields=self.fields)
         self.assertFalse(regression._is_field_enabled('EPAP'))
         self.assertIn("Disabled 'EPAP'", self.output)
 
-    def test_epap_disabled_without_epr(self):
+    def test_epap_disabled_without_ps(self):
         fields = BASE_FIELDS + [{'key': 'EPAP', 'x_field': True}]
         regression = self.build(fields=fields)
         self.assertFalse(regression._is_field_enabled('EPAP'))
+
+
+class TestColumns(RegressionTestCase):
+    bilevel_fields = [
+        {'key': 'CAI', 'y_field': True},
+        {'key': 'Pressure', 'column': 'IPAP', 'x_field': True, 'discrete': True},
+        {'key': 'PS', 'default': 0, 'exclusion_code': 'E', 'multi_x_field': True},
+        {'key': 'EPAP', 'x_field': True},
+    ]
+
+    def bilevel_rows(self) -> list[dict]:
+        rows = make_rows(3)
+        for i, row in enumerate(rows):
+            del row['EPR']
+            row['IPAP'] = row.pop('Pressure') + 4
+            row['PS'] = 3 + i
+        return rows
+
+    def test_column_and_name_defaults(self):
+        self.assertEqual(Field.from_config({'key': 'PS'}).column, 'PS')
+        field = Field.from_config({'key': 'PS', 'column': 'EPR'})
+        self.assertEqual((field.column, field.name, field.filter_key), ('EPR', 'EPR', 'ps'))
+
+    def test_bilevel_columns(self):
+        regression = self.build(rows=self.bilevel_rows(), fields=self.bilevel_fields,
+                                filters={'min_pressure': 11.1, 'ps': '*'})
+        self.assertEqual(list(regression.df['Pressure']), [11.2, 11.4])
+        self.assertEqual(list(regression.df['PS']), [4, 5])
+        self.assertIn("calculating from 'IPAP' and 'PS'", self.output)
+        self.assertEqual(list(regression.df['EPAP'].round(6)), [7.2, 6.4])
+        self.assertEqual(regression.pressure_name, 'IPAP')
+
+    def test_bilevel_epap_from_csv(self):
+        rows = self.bilevel_rows()
+        for row in rows:
+            row['EPAP'] = 6.5
+        regression = self.build(rows=rows, fields=self.bilevel_fields)
+        self.assertFalse(regression.calculate_epap)
+        self.assertEqual(list(regression.df['EPAP']), [6.5] * 3)
+
+    def test_pressure_column_without_pressure_field(self):
+        regression = self.build(fields=[{'key': 'CAI', 'y_field': True}])
+        self.assertEqual(len(regression.df['Pressure']), 6)
+
+    def test_duplicate_column(self):
+        fields = self.bilevel_fields + [{'key': 'IPAP', 'x_field': True}]
+        self.assertBuildFails("may not both use column 'IPAP'", rows=self.bilevel_rows(), fields=fields)
 
 
 class TestImputeField(RegressionTestCase):

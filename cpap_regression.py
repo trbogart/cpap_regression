@@ -22,6 +22,7 @@ default_config_file = 'config.yaml'
 @dataclass(frozen=True)
 class Field:
     key: str
+    column: str  # CSV column (renamed to key when loaded)
     name: str
     title: str
     plot: bool
@@ -48,7 +49,8 @@ class Field:
     @classmethod
     def from_config(cls, field_config: dict):
         key = field_config['key']
-        name = field_config['name'] if 'name' in field_config else key
+        column = field_config.get('column') or key
+        name = field_config['name'] if 'name' in field_config else column
         title = field_config['title'] if 'title' in field_config else name
         plot = field_config['plot'] if 'plot' in field_config else False
         y_field = field_config['y_field'] if 'y_field' in field_config else False
@@ -66,8 +68,8 @@ class Field:
         impute = field_config.get('impute')
         if impute not in (None, 'last'):
             raise ValueError(f"Field '{key}': 'impute' must be 'last'")
-        return cls(key, name, title, plot, y_field, x_field, multi_x_field, discrete, enabled, optional, default,
-                   filter_key, exclusion_code, duration, impute)
+        return cls(key, column, name, title, plot, y_field, x_field, multi_x_field, discrete, enabled, optional,
+                   default, filter_key, exclusion_code, duration, impute)
 
 
 class Regression:
@@ -84,13 +86,19 @@ class Regression:
         self.all_fields = [Field.from_config(field_config) for field_config in self.config['fields']]
         self._set_enabled_fields([field for field in self.all_fields if field.active])
 
-        # EPAP = Pressure - EPR for CPAP, so EPR and EPAP together are collinear with Pressure
-        multi_x_keys = {field.key for field in self.multi_x_fields}
-        if 'EPR' in multi_x_keys and 'EPAP' in multi_x_keys:
-            self._error("'EPR' and 'EPAP' may not both be enabled with 'multi_x_field'")
+        # Pressure is always required, even if it isn't a configured field
+        pressure_field = self._find_field('Pressure')
+        self.pressure_column = pressure_field.column if pressure_field else 'Pressure'
+        self.pressure_name = pressure_field.name if pressure_field else 'Pressure'
 
-        # special case: EPAP is only useful if EPR is active (otherwise EPAP is redundant with Pressure)
-        if self._is_field_enabled('EPAP') and not self._is_field_enabled('EPR'):
+        # EPAP = Pressure - PS (pressure support: EPR for CPAP, or IPAP - EPAP for bilevel), so PS and EPAP together
+        # are collinear with Pressure
+        multi_x_keys = {field.key for field in self.multi_x_fields}
+        if 'PS' in multi_x_keys and 'EPAP' in multi_x_keys:
+            self._error("'PS' and 'EPAP' may not both be enabled with 'multi_x_field'")
+
+        # special case: EPAP is only useful if PS is active (otherwise EPAP is redundant with Pressure)
+        if self._is_field_enabled('EPAP') and not self._is_field_enabled('PS'):
             self._disable_field('EPAP')
         self.num_days = None  # will be calculated later
 
@@ -101,32 +109,40 @@ class Regression:
         self.filter_fields = list(dict.fromkeys(field for field, _, _, _ in self.filters))
         self.loaded_fields = list(dict.fromkeys(self.enabled_fields + self.filter_fields))
 
-        columns = {'Date', 'Pressure', 'Excl'}  # start with required fields
+        # CSV column -> field key, starting with required fields
+        columns = {'Date': 'Date', self.pressure_column: 'Pressure', 'Excl': 'Excl'}
+
+        def add_column(new_field: Field):
+            key = columns.setdefault(new_field.column, new_field.key)
+            if key != new_field.key:
+                self._error(f"Fields '{key}' and '{new_field.key}' may not both use column '{new_field.column}'")
 
         for field in self.loaded_fields:
             if field.key == 'Day' or field.key == 'DateTime':
                 pass  # calculated from Date, which is always included
             else:
-                columns.add(field.key)
+                add_column(field)
 
         data_file = self.config['data_file']
         self._log(f'Reading data file {data_file}')
 
-        # EPAP may be calculated from Pressure and EPR if not in the CSV
+        # EPAP may be calculated from Pressure and PS if not in the CSV
         self.calculate_epap = False
-        if 'EPAP' in columns and 'EPAP' not in pd.read_csv(data_file, nrows=0).columns:
-            self._log("'EPAP' not in data file, calculating from 'Pressure' and 'EPR'")
+        epap_field = next((field for field in self.loaded_fields if field.key == 'EPAP'), None)
+        if epap_field is not None and epap_field.column not in pd.read_csv(data_file, nrows=0).columns:
+            # PS is required (and validated) even if not enabled
+            ps_field = self._find_field('PS')
+            if ps_field is None:
+                self._error(f"'{epap_field.column}' not in data file and can't be calculated without a 'PS' field")
+            self._log(f"'{epap_field.column}' not in data file, "
+                      f"calculating from '{self.pressure_column}' and '{ps_field.column}'")
             self.calculate_epap = True
-            columns.discard('EPAP')
-            # EPR is required (and validated) even if not enabled
-            epr_field = next((field for field in self.all_fields if field.key == 'EPR'), None)
-            if epr_field is None:
-                self._error("'EPAP' not in data file and can't be calculated without an 'EPR' field")
-            if epr_field not in self.loaded_fields:
-                self.loaded_fields.append(epr_field)
-            columns.add('EPR')
+            del columns[epap_field.column]
+            if ps_field not in self.loaded_fields:
+                self.loaded_fields.append(ps_field)
+            add_column(ps_field)
 
-        self.df = pd.read_csv(data_file, usecols=list(columns))
+        self.df = pd.read_csv(data_file, usecols=list(columns)).rename(columns=columns)
         self._check_no_data()
 
         self.df['DateTime'] = pd.to_datetime(self.df['Date'], format='%m/%d/%Y')
@@ -140,7 +156,8 @@ class Regression:
             if field.impute == 'last' and field.key in self.df:
                 self.df[field.key], num_imputed = self._impute_last(self.df[field.key], field.duration)
                 if num_imputed:
-                    self._log(f"Imputed {self._rows_string(num_imputed)} missing '{field.key}' with last known value")
+                    self._log(f"Imputed {self._rows_string(num_imputed)} missing '{field.column}' "
+                              f"with last known value")
 
         # defaults are applied after imputing (e.g. for missing values before the first known value)
         default_values = {field.key: field.default for field in self.loaded_fields if field.default is not None}
@@ -195,7 +212,7 @@ class Regression:
 
         self.df['Pressure'] = pd.to_numeric(self.df['Pressure'], errors='coerce')
         filtered_df = self.df.dropna(subset=['Pressure'])
-        self._filter(filtered_df, "with non-numeric 'Pressure'")
+        self._filter(filtered_df, f"with non-numeric '{self.pressure_column}'")
 
         # convert duration fields from H:MM to float hours (invalid durations become NaN and are validated below)
         for field in self.loaded_fields:
@@ -206,20 +223,20 @@ class Regression:
         invalid_data = False
         for field in self.loaded_fields:
             if field.key == 'EPAP' and self.calculate_epap:
-                continue  # calculated below from (validated) Pressure and EPR
+                continue  # calculated below from (validated) Pressure and PS
             self.df[field.key] = pd.to_numeric(self.df[field.key], errors='coerce')
             isna = self.df[field.key].isna()
 
             if not field.optional and isna.any():
                 invalid_dates = list(self.df[isna]['Date'])
-                self._log_dates(invalid_dates, 'Invalid data in', f"in column '{field.key}'")
+                self._log_dates(invalid_dates, 'Invalid data in', f"in column '{field.column}'")
                 invalid_data = True
         if invalid_data:
             self._error()
 
         if self.calculate_epap:
             # uses the true (average) Pressure, before conversion to valid pressures
-            self.df['EPAP'] = self.df['Pressure'] - self.df['EPR']
+            self.df['EPAP'] = self.df['Pressure'] - self.df['PS']
 
         date_counts = self.df['Date'].value_counts()
         if date_counts.iloc[0] > 1:
@@ -253,11 +270,11 @@ class Regression:
         # strip outliers (if enabled)
         self._outliers()
 
-        # special case: EPAP requires at least 2 EPR values (otherwise EPAP is redundant with Pressure)
+        # special case: EPAP requires at least 2 PS values (otherwise EPAP is redundant with Pressure)
         if self._is_field_enabled('EPAP'):
-            num_epr_values = self.df['EPR'].nunique()
-            if num_epr_values < 2:
-                self._log(f"Disabled 'EPAP': requires at least 2 'EPR' values (found {num_epr_values})")
+            num_ps_values = self.df['PS'].nunique()
+            if num_ps_values < 2:
+                self._log(f"Disabled 'EPAP': requires at least 2 'PS' values (found {num_ps_values})")
                 self._disable_field('EPAP')
 
         if filter_config.get('min_pressure'):
@@ -306,6 +323,9 @@ class Regression:
         self.x_fields = [field for field in self.enabled_fields if field.x_field]
         self.multi_x_fields = [field for field in self.enabled_fields if field.multi_x_field]
         self.multi_y_fields = [field for field in self.enabled_fields if field.multi_y_field]
+
+    def _find_field(self, key: str) -> Field | None:
+        return next((field for field in self.all_fields if field.key == key), None)
 
     def _is_field_enabled(self, key: str) -> bool:
         return any(field.key == key for field in self.enabled_fields)
@@ -370,15 +390,16 @@ class Regression:
     def _pressure_counts(self):
         def print_summary(df, prefix: str = ''):
             avg_pressure = df['Pressure'].mean()
-            self._log(f'{prefix}Mean Pressure: {self._mean_pressure_string(avg_pressure)}')
+            self._log(f'{prefix}Mean {self.pressure_name}: {self._mean_pressure_string(avg_pressure)}')
 
             if self.config['pressure_counts']['pressure_date_correlation'] and self.df['Pressure'].nunique() > 1:
                 correl: float = np.corrcoef(df['Pressure'], df['Day'])[0, 1]
                 self._log(
-                    f'{prefix}Correlation between Pressure and Date: {self._get_correlation_string(correl)}')
+                    f'{prefix}Correlation between {self.pressure_name} and Date: '
+                    f'{self._get_correlation_string(correl)}')
 
         if self.config['pressure_counts']['enabled']:
-            self._log('Pressure Counts:')
+            self._log(f'{self.pressure_name} Counts:')
             for pressure in self.valid_pressures:
                 data_for_pressure = self.df[self.df['Pressure'] == pressure]
                 dates = data_for_pressure['Date']
@@ -396,7 +417,7 @@ class Regression:
             print_summary(self.df)
         elif self.dropped_pressure is not None:
             self._log(f'Will drop {self.dropped_date} '
-                      f'(Pressure {self._pressure_string(self.dropped_pressure)}) tomorrow')
+                      f'({self.pressure_name} {self._pressure_string(self.dropped_pressure)}) tomorrow')
             print_summary(self.df_tomorrow, '- ')
         else:
             self._log('Will not drop a row tomorrow')
@@ -449,7 +470,7 @@ class Regression:
 
         if self.config['next_pressure']['verbose']:
             self._log(
-                f'\nPressure that would move mean Pressure to center '
+                f'\n{self.pressure_name} that would move mean {self.pressure_name} to center '
                 f'({self._pressure_string(self.center_pressure)}): {self._pressure_string(target_pressure)}')
             self._log(f'Next pressure scores (choose lowest):')
 
@@ -501,15 +522,15 @@ class Regression:
             tomorrow = (self.max_date_time + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
             next_str = self._pressure_string(next_pressure)
             if self.last_pressure is None:
-                self._log(f'\nSet Pressure to {next_str} for {tomorrow}')
+                self._log(f'\nSet {self.pressure_name} to {next_str} for {tomorrow}')
             else:
                 last_str = self._pressure_string(self.last_pressure)
                 if next_pressure < self.last_pressure:
-                    self._log(f'\nDecrease Pressure from {last_str} to {next_str} for {tomorrow}')
+                    self._log(f'\nDecrease {self.pressure_name} from {last_str} to {next_str} for {tomorrow}')
                 elif next_pressure > self.last_pressure:
-                    self._log(f'\nIncrease Pressure from {last_str} to {next_str} for {tomorrow}')
+                    self._log(f'\nIncrease {self.pressure_name} from {last_str} to {next_str} for {tomorrow}')
                 else:
-                    self._log(f'\nLeave Pressure at {next_str} for {tomorrow}')
+                    self._log(f'\nLeave {self.pressure_name} at {next_str} for {tomorrow}')
 
     def _to_valid_pressure(self, pressure):
         """

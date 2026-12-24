@@ -29,7 +29,7 @@ filter:
   max_pressure:  # optional max Pressure (filters true values)
   max_leak_rate: 1.0  # optional max AvgLR (L/min, ignores L exclusion code if set)
   min_usage: 6.0 # optional min Usage (hrs, ignores U exclusion code if set)
-  epr: 0 # optional allowed EPR value(s), e.g. '*' or [0, 1, 2, 3] for all (ignores E exclusion code if set)
+  ps: '*' # optional allowed PS (EPR) value(s), e.g. '*' for all (ignores E exclusion code if set)
   vcom: 0 # optional allowed V-Com value(s), e.g. '*' or [0, 1] for all (ignores V exclusion code if set)
   cc: '*' # optional allowed cervical collar value(s), e.g. '*' or [0, 1] for all
 pressure_counts:
@@ -78,8 +78,9 @@ ard:
   enabled: true # perform ARD Bayesian regression using multi_x_field
   min_weight: 0.2 # optional minimum ARD weight to print (default 0)
 # fields
-# - key: key in CSV
-# - name: optional display name (defaults to key)
+# - key: unique key for the field, also the CSV column unless column is set
+# - column: optional CSV column (defaults to key)
+# - name: optional display name (defaults to column)
 # - title: optional title for plotting (defaults to name)
 # - plot: true to enable linear/quadratic plotting (must be true for both fields and globally enabled)
 # - y_field: true if used as a y field (will also be used for regularization unless multi_x_field is true)
@@ -193,7 +194,8 @@ fields:
   - key: Day # numeric date
     plot: false
     multi_x_field: true
-  - key: Pressure # Average pressure
+  - key: Pressure # Average pressure (required)
+    column: IPAP # Pressure for CPAP, IPAP for bilevel
     plot: true
     discrete: true # Will be rounded to nearest pressure bucket for APAP
     x_field: true
@@ -203,17 +205,18 @@ fields:
     multi_x_field: true
     impute: last # missing values use the last known weight
     enabled: false
-  - key: EPR # nights with EPR ignored by default, see min_epr and max_epr
+  - key: PS # Pressure support (Pressure - EPAP), nights with PS ignored by default, see ps filter
+    column: PS # EPR for CPAP, PS for bilevel (also change ps filter for bilevel)
     x_field: true
-    multi_x_field: true # may not include both EPR and EPAP as multi_x_fields, as it will cause unpredictable results
+    multi_x_field: true # may not include both PS and EPAP as multi_x_fields, as it will cause unpredictable results
     default: 0
     discrete: true
     enabled: false
-    exclusion_code: E
-  - key: EPAP # EPAP is ignored if EPR is ignored (the default) or if there aren't at least 2 EPR values
+    exclusion_code: E # CPAP only
+  - key: EPAP # EPAP is ignored if PS is disabled (the default) or if there aren't at least 2 PS values
     x_field: true
-    multi_x_field: false # may not include both EPR and EPAP as multi_x_fields, as it will cause unpredictable results
-    discrete: false # could be discrete for CPAP, but leaving continuous for future bilevel support
+    multi_x_field: false # may not include both PS and EPAP as multi_x_fields, as it will cause unpredictable results
+    discrete: false # could be discrete for CPAP, but leaving continuous for bilevel support
   - key: CC
     name: Cervical Collar
     multi_x_field: true
