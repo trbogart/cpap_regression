@@ -263,6 +263,24 @@ fields:
     default: 0
     discrete: true
     enabled: false
+  - key: Cy
+    name: Cycle
+    x_field: true
+    multi_x_field: true
+    plot: true
+    enabled: false # bilevel only
+  - key: Tr
+    name: Trigger
+    x_field: true
+    multi_x_field: true
+    plot: true
+    enabled: false # bilevel only
+  - key: TiMax
+    name: Ti Max
+    x_field: true
+    multi_x_field: true
+    plot: true
+    enabled: false # bilevel only
   - key: Mask
     encoded_values:
       - value: BE
