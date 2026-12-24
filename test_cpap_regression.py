@@ -241,6 +241,70 @@ class TestFilters(RegressionTestCase):
         self.assertEqual(regression.df['Usage'].iloc[0], 5.5)
 
 
+class TestNullFilters(RegressionTestCase):
+    rows = make_rows(4, PC=[10, '', 12, '--'])
+
+    def test_null_in_list_matches_missing(self):
+        regression = self.build(rows=self.rows, filters={'pc': [None, 12]})
+        self.assertEqual(self.dates(regression), ['2026-01-02', '2026-01-03', '2026-01-04'])
+
+    def test_missing_not_matched_without_null(self):
+        self.assertEqual(self.dates(self.build(rows=self.rows, filters={'pc': [12]})), ['2026-01-03'])
+        self.assertEqual(self.dates(self.build(rows=self.rows, filters={'pc': 12})), ['2026-01-03'])
+
+    def test_null_requires_optional_field(self):
+        self.assertBuildFails("may only include null if field 'PS' is optional", filters={'ps': [None, 1]})
+
+
+class TestEncodedFields(RegressionTestCase):
+    fields = BASE_FIELDS + [{'key': 'ND', 'encoded': True, 'optional': True}, {'key': 'Mask', 'encoded': True}]
+    rows = make_rows(5, ND=['IB', '', 'XB', ' ', 'IB '], Mask=['1', '2', '1', '02', '1'])
+
+    def filtered_days(self, filters: dict, **kwargs) -> list[int]:
+        regression = self.build(rows=kwargs.pop('rows', self.rows), fields=kwargs.pop('fields', self.fields),
+                                filters=filters)
+        return [int(date[-2:]) for date in self.dates(regression)]
+
+    def test_filter_values(self):
+        for value, expected in [('IB', [1, 5]), (['IB', 'XB'], [1, 3, 5]), ([None, 'IB'], [1, 2, 4, 5]),
+                                ([None], [2, 4]), ('*', [1, 2, 3, 4, 5]), (None, [1, 2, 3, 4, 5])]:
+            with self.subTest(value=value):
+                self.assertEqual(self.filtered_days({'nd': value}), expected)
+
+    def test_yaml_null(self):
+        self.assertEqual(self.filtered_days(yaml.safe_load('nd: [~, IB]')), [1, 2, 4, 5])
+
+    def test_numeric_codes_are_strings(self):
+        self.assertEqual(self.filtered_days({'mask': 2}), [2])
+        self.assertEqual(self.filtered_days({'mask': ['02', 1]}), [1, 3, 4, 5])
+
+    def test_all_missing(self):
+        rows = make_rows(3, ND=['', '', ''])
+        self.assertEqual(self.filtered_days({'nd': [None, 'IB']}, rows=rows), [1, 2, 3])
+
+    def test_missing_value_invalid_unless_optional(self):
+        rows = make_rows(3, Mask=['A', '', 'B'])
+        self.assertBuildFails("in column 'Mask'", rows=rows, fields=self.fields, filters={'mask': 'A'})
+
+    def test_default_and_impute(self):
+        rows = make_rows(4, Mask=['', 'A', '', 'B'])
+        fields = BASE_FIELDS + [{'key': 'Mask', 'encoded': True, 'impute': 'last', 'default': 0}]
+        self.assertEqual(self.filtered_days({'mask': 'A'}, rows=rows, fields=fields), [2, 3])
+        self.assertEqual(self.filtered_days({'mask': 0}, rows=rows, fields=fields), [1])
+
+    def test_invalid_filters(self):
+        for value in ([], ['*'], True, [False, 'IB']):
+            with self.subTest(value=value):
+                self.assertBuildFails('must be a string', rows=self.rows, fields=self.fields, filters={'nd': value})
+        self.assertBuildFails("may not use encoded field 'ND'", rows=self.rows, fields=self.fields,
+                              filters={'min_nd': 1})
+
+    def test_only_supported_for_filtering(self):
+        for option in ('y_field', 'x_field', 'multi_x_field', 'duration'):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                Field.from_config({'key': 'ND', 'encoded': True, option: True})
+
+
 class TestDisabledFieldFilters(RegressionTestCase):
     @staticmethod
     def disable(key: str) -> list[dict]:

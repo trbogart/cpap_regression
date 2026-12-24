@@ -32,11 +32,12 @@ class Field:
     discrete: bool
     enabled: bool
     optional: bool
-    default: float | None
+    default: float | str | None
     filter_key: str  # used for filter config: min_[filter_key], max_[filter_key], and [filter_key]
     exclusion_code: str | None  # Excl code ignored when the field is used by a filter
     duration: bool  # True if the CSV value is a H:MM duration (converted to hours)
     impute: str | None  # 'last' to fill missing values with the last known value (by date)
+    encoded: bool  # True if the CSV value is a string code (only supported for filtering)
 
     @property
     def active(self) -> bool:
@@ -68,8 +69,17 @@ class Field:
         impute = field_config.get('impute')
         if impute not in (None, 'last'):
             raise ValueError(f"Field '{key}': 'impute' must be 'last'")
+        encoded = field_config.get('encoded', False)
+        if encoded:
+            if y_field or x_field or multi_x_field:
+                raise ValueError(f"Field '{key}': 'encoded' fields may only be used for filtering "
+                                 f"(not 'y_field', 'x_field', or 'multi_x_field')")
+            if duration:
+                raise ValueError(f"Field '{key}': 'encoded' and 'duration' may not both be set")
+            if default is not None:
+                default = str(default)
         return cls(key, column, name, title, plot, y_field, x_field, multi_x_field, discrete, enabled, optional,
-                   default, filter_key, exclusion_code, duration, impute)
+                   default, filter_key, exclusion_code, duration, impute, encoded)
 
 
 class Regression:
@@ -142,8 +152,14 @@ class Regression:
                 self.loaded_fields.append(ps_field)
             add_column(ps_field)
 
-        self.df = pd.read_csv(data_file, usecols=list(columns)).rename(columns=columns)
+        # read encoded fields as strings, so numeric codes aren't converted (e.g. '1' to 1.0)
+        encoded_fields = [field for field in self.loaded_fields if field.encoded]
+        self.df = pd.read_csv(data_file, usecols=list(columns),
+                              dtype={field.column: 'string' for field in encoded_fields}).rename(columns=columns)
         self._check_no_data()
+        for field in encoded_fields:
+            # blank values are missing
+            self.df[field.key] = self.df[field.key].str.strip().replace('', pd.NA)
 
         self.df['DateTime'] = pd.to_datetime(self.df['Date'], format='%m/%d/%Y')
         min_date = self.df['DateTime'].min()
@@ -154,7 +170,8 @@ class Regression:
         # impute (in date order) before any filtering, so the last known value may come from any earlier row
         for field in self.loaded_fields:
             if field.impute == 'last' and field.key in self.df:
-                self.df[field.key], num_imputed = self._impute_last(self.df[field.key], field.duration)
+                self.df[field.key], num_imputed = self._impute_last(self.df[field.key], field.duration,
+                                                                             field.encoded)
                 if num_imputed:
                     self._log(f"Imputed {self._rows_string(num_imputed)} missing '{field.column}' "
                               f"with last known value")
@@ -219,12 +236,13 @@ class Regression:
             if field.duration and field.key in self.df:
                 self.df[field.key] = self._duration_to_hours(self.df[field.key])
 
-        # convert all remaining columns (including filter fields) to numeric values, raising any error
+        # convert all remaining columns (including filter fields) to numeric values (unless encoded), raising any error
         invalid_data = False
         for field in self.loaded_fields:
             if field.key == 'EPAP' and self.calculate_epap:
                 continue  # calculated below from (validated) Pressure and PS
-            self.df[field.key] = pd.to_numeric(self.df[field.key], errors='coerce')
+            if not field.encoded:
+                self.df[field.key] = pd.to_numeric(self.df[field.key], errors='coerce')
             isna = self.df[field.key].isna()
 
             if not field.optional and isna.any():
@@ -649,13 +667,19 @@ class Regression:
         return hours.fillna(durations.dt.total_seconds() / 3600)
 
     @classmethod
-    def _impute_last(cls, values: pd.Series, duration: bool = False) -> tuple[pd.Series, int]:
+    def _impute_last(cls, values: pd.Series, duration: bool = False,
+                     encoded: bool = False) -> tuple[pd.Series, int]:
         """
         Fill missing values with the last known (valid) value, in the current row order.
         Invalid values (e.g. '--') are not treated as missing: they become NaN so they're reported as invalid.
-        Returns the numeric values and the number of values imputed.
+        Returns the numeric (or string, if encoded) values and the number of values imputed.
         """
-        parsed = cls._duration_to_hours(values) if duration else pd.to_numeric(values, errors='coerce')
+        if encoded:
+            parsed = values
+        elif duration:
+            parsed = cls._duration_to_hours(values)
+        else:
+            parsed = pd.to_numeric(values, errors='coerce')
         missing = values.isna()
         imputed = parsed.where(~missing, parsed.ffill())
         return imputed, int((missing & imputed.notna()).sum())
@@ -666,11 +690,12 @@ class Regression:
     # [filter_key] value that includes all values (no filtering, only ignores the exclusion code)
     include_all = '*'
 
-    def _parse_filters(self, filter_config: dict) -> list[tuple[Field, str, str, float | list[float] | str]]:
+    def _parse_filters(self, filter_config: dict) -> list[tuple[Field, str, str, float | str | list]]:
         """
         Parse field-based filters: min_[filter_key] and max_[filter_key] (inclusive), and [filter_key] (a single
         value, a list of values, or '*' for all values). Every key must match a field (even if unset) so typos are
-        caught, but filters on disabled fields are otherwise ignored.
+        caught, but filters on disabled fields are otherwise ignored. Lists for optional fields may include None to
+        match missing values. Values for encoded fields are converted to strings.
         Returns (field, config_key, kind, value) for each filter that is set, in config order.
         """
         fields_by_filter_key: dict[str, list[Field]] = {}
@@ -707,21 +732,37 @@ class Regression:
 
             if value is None:
                 continue
-            if field.optional:
-                self._error(f"Filter '{config_key}' may not use optional field '{field.key}'")
             if kind == 'eq':
                 if value != self.include_all:
                     values = value if isinstance(value, list) else [value]
-                    if not values or not all(is_number(v) for v in values):
+                    non_null = [v for v in values if v is not None]
+                    if field.encoded:
+                        # YAML converts unquoted yes, no, on, off, true, and false to booleans
+                        if not values or not all((isinstance(v, str) and v != self.include_all) or is_number(v)
+                                                 for v in non_null):
+                            self._error(f"Filter '{config_key}' must be a string, a list of strings, "
+                                        f"or '{self.include_all}' (quote values like 'yes' or 'no'): {value}")
+                        values = [None if v is None else str(v).strip() for v in values]
+                        value = values if isinstance(value, list) else values[0]
+                    elif not values or not all(is_number(v) for v in non_null):
                         self._error(f"Filter '{config_key}' must be a number, a list of numbers, "
                                     f"or '{self.include_all}': {value}")
+                    if len(non_null) != len(values) and not field.optional:
+                        self._error(f"Filter '{config_key}' may only include null if field '{field.key}' "
+                                    f"is optional: {value}")
+            elif field.encoded:
+                self._error(f"Filter '{config_key}' may not use encoded field '{field.key}' "
+                            f"(only '{filter_key}' is supported)")
+            elif field.optional:
+                self._error(f"Filter '{config_key}' may not use optional field '{field.key}' "
+                            f"(only '{filter_key}' is supported)")
             elif not is_number(value):
                 self._error(f"Filter '{config_key}' must be a number: {value}")
 
             filters.append((field, config_key, kind, value))
         return filters
 
-    def _apply_filter(self, field: Field, config_key: str, kind: str, value: float | list[float] | str):
+    def _apply_filter(self, field: Field, config_key: str, kind: str, value: float | str | list):
         column = self.df[field.key]
         if kind == 'min':
             filtered_df = self.df[column >= value]
@@ -730,9 +771,12 @@ class Regression:
         elif value == self.include_all:
             filtered_df = self.df  # include all (exclusion code already ignored)
         elif isinstance(value, list):
-            filtered_df = self.df[column.isin(value)]
+            matches = column.isin([v for v in value if v is not None])
+            if None in value:
+                matches |= column.isna()
+            filtered_df = self.df[matches]
         else:
-            filtered_df = self.df[column == value]
+            filtered_df = self.df[column.isin([value])]  # missing values never match
 
         desc = f"for '{config_key}' ({value})"
         if len(self.df) == len(filtered_df):

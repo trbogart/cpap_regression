@@ -22,7 +22,9 @@ filter:
   # Field-based filters use a field's filter_key (lower-case key by default):
   # - min_[filter_key] / max_[filter_key]: inclusive min / max
   # - [filter_key]: a single value, a list of values, or '*' to include all values (quotes required)
-  # Filter fields must be defined in fields and not optional (use default value instead).
+  #     For optional fields, use ~ (null) in a list to include missing values, e.g. [~, IB], or [~] for only missing.
+  #     A blank filter is not applied.
+  # Filter fields must be defined in fields. Optional and encoded fields don't support min_ and max_ filters.
   # Filters on disabled fields are ignored (including their exclusion_code, so rows with that code are excluded).
   # Setting a filter on a field with an exclusion_code ignores that code in the Excl column.
   # Columns are not filtered by default, but rows may still be excluded by an exclusion code.
@@ -35,6 +37,9 @@ filter:
   ps:  # optional allowed PS/EPR value(s), E exclusion code (never set with bilevel)
   cc:  # optional allowed cervical collar value(s), no exclusion code
   ns:  # optional allowed night shift value(s), no exclusion code
+  mask:  # optional allowed mask code(s), no exclusion code
+  ms:  # optional allowed mask setting code(s), no exclusion code
+  nd:  # optional allowed nasal dilator code(s), e.g. [~, IB] for none or IB, no exclusion code
 pressure_counts:
   enabled: false # true to show a breakdown of dates for each pressure
   max_dates: 6 # optional maximum number of dates displayed for each pressure
@@ -91,12 +96,13 @@ ard:
 # - multi_x_field: true if used as an x field for regularization (e.g. ElasticNet)
 # - discrete: true if discrete field (supports box plots)
 # - enabled: false to completely disable the field, including any filters (a field only used for filtering must be
-#   enabled, but doesn't need y_field, x_field, or multi_x_field)
-# - optional: true if the field may be missing (missing rows are skipped per regression, can't be filtered)
+#     enabled, but doesn't need y_field, x_field, or multi_x_field)
+# - optional: true if the field may be missing (missing rows are skipped per regression, see filter for ~)
 # - default: default value if not set (applied after impute)
 # - impute: 'last' to fill missing values with the last known value by date (including excluded/filtered rows)
 # - filter_key: optional key used by filters (defaults to lower-case key)
 # - exclusion_code: optional single-character Excl code ignored when the field is used by a filter
+# - encoded: true if the CSV value is a string code (currently only supported for filtering)
 # - duration: true if the CSV value contains a duration, which may either be fractional hours or an H:MM duration
 fields:
   - key: IFL
@@ -242,3 +248,12 @@ fields:
     default: 0
     discrete: true
     enabled: false
+  - key: Mask
+    encoded: true
+  - key: MS
+    name: Mask Setting
+    encoded: true
+  - key: ND
+    name: Nasal Dilator
+    encoded: true
+    optional: true
