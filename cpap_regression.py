@@ -16,7 +16,7 @@ from sklearn.linear_model import ARDRegression, BayesianRidge, SGDRegressor
 from sklearn.metrics import r2_score
 from sklearn.preprocessing import StandardScaler
 
-default_config_file = 'config.yaml'
+default_config_file = 'cpap.yaml'
 
 
 @dataclass(frozen=True)
@@ -105,7 +105,7 @@ class Regression:
         filter_config = self.config.get('filter') or {}
         self.filters = self._parse_filters(filter_config)
 
-        # fields to read and validate: enabled fields plus filter fields (which don't need to be enabled)
+        # fields to read and validate: active fields plus filter fields (which don't need to be x or y fields)
         self.filter_fields = list(dict.fromkeys(field for field, _, _, _ in self.filters))
         self.loaded_fields = list(dict.fromkeys(self.enabled_fields + self.filter_fields))
 
@@ -277,8 +277,10 @@ class Regression:
                 self._log(f"Disabled 'EPAP': requires at least 2 'PS' values (found {num_ps_values})")
                 self._disable_field('EPAP')
 
-        if filter_config.get('min_pressure'):
-            self.min_pressure: float = self._to_valid_pressure(filter_config.get('min_pressure'))
+        # only applied filters (ignored if Pressure is disabled)
+        filter_values = {config_key: value for _, config_key, _, value in self.filters}
+        if filter_values.get('min_pressure'):
+            self.min_pressure: float = self._to_valid_pressure(filter_values.get('min_pressure'))
             if self.last_pressure is not None and self.last_pressure < self.min_pressure:
                 self._log(f"Last pressure ({self._pressure_string(self.last_pressure)}) below 'min_pressure' "
                           f"({self._pressure_string(self.min_pressure)})")
@@ -287,8 +289,8 @@ class Regression:
             self.min_pressure: float = min(self.last_pressure, self.df['Pressure'].min())
         else:
             self.min_pressure: float = self.df['Pressure'].min()
-        if filter_config.get('max_pressure'):
-            self.max_pressure: float = self._to_valid_pressure(filter_config.get('max_pressure'))
+        if filter_values.get('max_pressure'):
+            self.max_pressure: float = self._to_valid_pressure(filter_values.get('max_pressure'))
             if self.last_pressure is not None and self.last_pressure > self.max_pressure:
                 self._log(f"Last pressure ({self._pressure_string(self.last_pressure)}) above 'max_pressure' "
                           f"({self._pressure_string(self.max_pressure)})")
@@ -667,7 +669,8 @@ class Regression:
     def _parse_filters(self, filter_config: dict) -> list[tuple[Field, str, str, float | list[float] | str]]:
         """
         Parse field-based filters: min_[filter_key] and max_[filter_key] (inclusive), and [filter_key] (a single
-        value, a list of values, or '*' for all values). Every key is validated (even if unset) so typos are caught.
+        value, a list of values, or '*' for all values). Every key must match a field (even if unset) so typos are
+        caught, but filters on disabled fields are otherwise ignored.
         Returns (field, config_key, kind, value) for each filter that is set, in config order.
         """
         fields_by_filter_key: dict[str, list[Field]] = {}
@@ -693,6 +696,11 @@ class Regression:
             matches = fields_by_filter_key.get(filter_key, [])
             if not matches:
                 self._error(f"Unknown filter '{config_key}': no field with filter_key '{filter_key}'")
+            matches = [match for match in matches if match.enabled]
+            if not matches:
+                if value is not None:
+                    self._log(f"Ignored filter '{config_key}' ({value}): field is disabled")
+                continue
             if len(matches) > 1:
                 self._error(f"Ambiguous filter '{config_key}': multiple fields with filter_key '{filter_key}'")
             field = matches[0]

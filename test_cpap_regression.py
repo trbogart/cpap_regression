@@ -14,9 +14,9 @@ from cpap_regression import Field, Regression, default_config_file
 BASE_FIELDS = [
     {'key': 'CAI', 'y_field': True},
     {'key': 'Pressure', 'x_field': True, 'discrete': True},
-    {'key': 'AvgLR', 'filter_key': 'leak_rate', 'exclusion_code': 'L', 'enabled': False},
-    {'key': 'Usage', 'duration': True, 'exclusion_code': 'U', 'enabled': False},
-    {'key': 'PS', 'column': 'EPR', 'default': 0, 'exclusion_code': 'E', 'enabled': False},
+    {'key': 'AvgLR', 'filter_key': 'leak_rate', 'exclusion_code': 'L'},
+    {'key': 'Usage', 'duration': True, 'exclusion_code': 'U'},
+    {'key': 'PS', 'column': 'EPR', 'default': 0, 'exclusion_code': 'E'},
     {'key': 'PC', 'y_field': True, 'optional': True},
 ]
 
@@ -235,10 +235,51 @@ class TestFilters(RegressionTestCase):
         self.assertLess(log.index("'max_leak_rate'"), log.index("'min_usage'"))
         self.assertEqual(len(regression.df), 2)
 
-    def test_filter_field_not_enabled_is_loaded_and_converted(self):
+    def test_filter_only_field_is_loaded_and_converted(self):
         regression = self.build(filters={'min_usage': 0})
         self.assertFalse(regression._is_field_enabled('Usage'))
         self.assertEqual(regression.df['Usage'].iloc[0], 5.5)
+
+
+class TestDisabledFieldFilters(RegressionTestCase):
+    @staticmethod
+    def disable(key: str) -> list[dict]:
+        return [{**field, 'enabled': False} if field['key'] == key else field for field in BASE_FIELDS]
+
+    def test_filter_ignored(self):
+        regression = self.build(fields=self.disable('AvgLR'), filters={'max_leak_rate': 2.0, 'min_usage': 6.0})
+        self.assertEqual(len(regression.df), 5)  # only min_usage applied
+        self.assertNotIn('AvgLR', regression.df)
+        self.assertIn("Ignored filter 'max_leak_rate' (2.0): field is disabled", self.output)
+
+    def test_unset_filter_not_logged(self):
+        self.build(fields=self.disable('AvgLR'), filters={'max_leak_rate': None})
+        self.assertNotIn('Ignored filter', self.output)
+
+    def test_column_not_required(self):
+        rows = make_rows()
+        for row in rows:
+            del row['AvgLR']
+        regression = self.build(rows=rows, fields=self.disable('AvgLR'), filters={'max_leak_rate': 2.0})
+        self.assertEqual(len(regression.df), 6)
+
+    def test_exclusion_code_still_excludes(self):
+        rows = make_rows(3, Excl=['', 'L', ''])
+        regression = self.build(rows=rows, fields=self.disable('AvgLR'), filters={'leak_rate': '*'})
+        self.assertEqual(len(regression.df), 2)
+
+    def test_optional_and_invalid_values_ignored(self):
+        self.build(fields=self.disable('PC'), filters={'min_pc': 'abc'})
+
+    def test_pressure_filters_ignored(self):
+        regression = self.build(fields=self.disable('Pressure'), filters={'min_pressure': 7.4, 'max_pressure': 7.6})
+        self.assertEqual(len(regression.df), 6)
+        self.assertEqual((regression.min_pressure, regression.max_pressure), (7.0, 8.0))
+
+    def test_enabled_field_with_same_filter_key_used(self):
+        fields = BASE_FIELDS + [{'key': 'Leak', 'filter_key': 'leak_rate', 'enabled': False}]
+        regression = self.build(fields=fields, filters={'max_leak_rate': 2.0})
+        self.assertEqual(list(regression.df['AvgLR']), [1.0, 2.0])
 
 
 class TestExclusionCodes(RegressionTestCase):
@@ -281,7 +322,7 @@ class TestFilterValidation(RegressionTestCase):
         self.assertEqual(regression.filters, [])
 
     def test_ambiguous_filter(self):
-        fields = BASE_FIELDS + [{'key': 'Leak', 'filter_key': 'leak_rate', 'enabled': False}]
+        fields = BASE_FIELDS + [{'key': 'Leak', 'filter_key': 'leak_rate'}]
         self.assertBuildFails("Ambiguous filter 'max_leak_rate'", fields=fields, filters={'max_leak_rate': 1})
 
     def test_optional_field(self):
