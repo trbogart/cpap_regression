@@ -1,5 +1,6 @@
 import argparse
 import random
+import re
 import sys
 import warnings
 from dataclasses import dataclass
@@ -17,6 +18,10 @@ from sklearn.metrics import r2_score
 from sklearn.preprocessing import StandardScaler
 
 default_config_file = 'cpap.yaml'
+
+
+# matches any non-null value (in filters, matches all values including null)
+WILDCARD = '*'
 
 
 @dataclass(frozen=True)
@@ -37,7 +42,9 @@ class Field:
     exclusion_code: str | None  # Excl code ignored when the field is used by a filter
     duration: bool  # True if the CSV value is a H:MM duration (converted to hours)
     impute: str | None  # 'last' to fill missing values with the last known value (by date)
-    encoded: bool  # True if the CSV value is a string code (only supported for filtering)
+    encoded: bool  # True if the CSV value is a string code (used for filtering and to create value fields)
+    value_fields: tuple[tuple[tuple[str | None, ...], Field], ...]  # (codes, 0/1 field) created from an encoded field
+    create_unknown_fields: bool  # True to create a value field for each unmapped non-null code
 
     @property
     def active(self) -> bool:
@@ -61,6 +68,8 @@ class Field:
         enabled = field_config['enabled'] if 'enabled' in field_config else True
         optional = field_config['optional'] if 'optional' in field_config else False
         default = field_config['default'] if 'default' in field_config else None
+        if optional and default is not None:
+            raise ValueError(f"Field '{key}': 'optional' and 'default' may not both be set")
         filter_key = field_config.get('filter_key') or key.lower()
         exclusion_code = field_config.get('exclusion_code')
         if exclusion_code is not None and (not isinstance(exclusion_code, str) or len(exclusion_code) != 1):
@@ -69,17 +78,90 @@ class Field:
         impute = field_config.get('impute')
         if impute not in (None, 'last'):
             raise ValueError(f"Field '{key}': 'impute' must be 'last'")
-        encoded = field_config.get('encoded', False)
+        create_unknown_fields = field_config.get('create_fields_for_unknown_encoded_values', False)
+        # encoded_values and create_fields_for_unknown_encoded_values imply encoded
+        encoded = (field_config.get('encoded', False) or 'encoded_values' in field_config
+                   or create_unknown_fields)
         if encoded:
             if y_field or x_field or multi_x_field:
-                raise ValueError(f"Field '{key}': 'encoded' fields may only be used for filtering "
-                                 f"(not 'y_field', 'x_field', or 'multi_x_field')")
+                raise ValueError(f"Field '{key}': encoded fields may not use 'y_field', 'x_field', or 'multi_x_field' "
+                                 f"('x_field' and 'multi_x_field' may be set for individual values)")
             if duration:
                 raise ValueError(f"Field '{key}': 'encoded' and 'duration' may not both be set")
             if default is not None:
                 default = str(default)
+        value_fields = ()
+        if 'encoded_values' in field_config:
+            value_fields = cls._parse_values(key, name, plot, optional, default, create_unknown_fields,
+                                             field_config['encoded_values'])
         return cls(key, column, name, title, plot, y_field, x_field, multi_x_field, discrete, enabled, optional,
-                   default, filter_key, exclusion_code, duration, impute, encoded)
+                   default, filter_key, exclusion_code, duration, impute, encoded, value_fields,
+                   create_unknown_fields)
+
+    value_options = {'value', 'key', 'name', 'title', 'plot', 'x_field', 'multi_x_field', 'discrete', 'enabled'}
+
+    @classmethod
+    def _parse_values(cls, base_key: str, base_name: str, base_plot: bool, optional: bool, default: str | None,
+                      create_unknown_fields: bool,
+                      values_config: list[dict]) -> tuple[tuple[tuple[str | None, ...], Field], ...]:
+        def error(message: str):
+            raise ValueError(f"Field '{base_key}': {message}")
+
+        if not isinstance(values_config, list) or not values_config:
+            error("'encoded_values' must be a non-empty list")
+
+        value_fields = []
+        all_codes = set()
+        for value_config in values_config:
+            if not isinstance(value_config, dict) or 'value' not in value_config:
+                error(f"each entry in 'encoded_values' must include 'value': {value_config}")
+            unknown = [str(option) for option in value_config if option not in cls.value_options]
+            if unknown:
+                error(f"unsupported option in 'encoded_values': {', '.join(unknown)}")
+
+            value = value_config['value']
+            codes = []
+            for code in value if isinstance(value, list) else [value]:
+                # YAML converts unquoted yes, no, on, off, true, and false to booleans
+                if code is not None and (isinstance(code, bool) or not isinstance(code, (str, int, float))):
+                    error(f"'value' must be a string or a list of strings (quote values like 'yes' or 'no'): {value}")
+                code = None if code is None else str(code).strip()
+                if code in all_codes:
+                    error(f"duplicate value in 'encoded_values': {'~' if code is None else code}")
+                all_codes.add(code)
+                codes.append(code)
+            if not codes:
+                error("'value' may not be an empty list")
+            if value_config.get('key') is None and (isinstance(value, list) or codes[0] in (None, WILDCARD)):
+                error(f"'key' is required if 'value' is ~, '{WILDCARD}', or a list: {value_config}")
+            value_field = cls._value_field(base_key, base_name, base_plot, codes[0], value_config)
+            value_fields.append((tuple(codes), value_field))
+
+        if None in all_codes and default is not None:
+            error("'encoded_values' may not include null if the field has a default")
+        if None in all_codes and not optional:
+            error("'encoded_values' may only include null if the field is optional")
+        if WILDCARD in all_codes and create_unknown_fields:
+            error(f"'create_fields_for_unknown_encoded_values' may not be used with a '{WILDCARD}' value")
+        return tuple(value_fields)
+
+    @classmethod
+    def _value_field(cls, base_key: str, base_name: str, base_plot: bool, code: str | None,
+                     value_config: dict) -> Field:
+        """Create a 0/1 field for an encoded field. The code is only used if key isn't set."""
+        key = value_config.get('key')
+        if key is None:
+            key = f'{base_key} {code}'
+            name = f'{base_name} {code}'
+        else:
+            key = str(key)
+            name = base_name if key == base_key else key  # may reuse the base field's key
+        return cls.from_config({'name': name, 'plot': base_plot, 'x_field': True, 'discrete': True,
+                                **value_config, 'key': key})
+
+    @property
+    def has_value_fields(self) -> bool:
+        return self.create_unknown_fields or bool(self.value_fields)
 
 
 class Regression:
@@ -95,6 +177,13 @@ class Regression:
 
         self.all_fields = [Field.from_config(field_config) for field_config in self.config['fields']]
         self._set_enabled_fields([field for field in self.all_fields if field.active])
+
+        # value fields are created from encoded fields after filtering
+        self.encoded_fields = [field for field in self.all_fields if field.enabled and field.has_value_fields]
+        value_field_keys = set()
+        for base_field in self.encoded_fields:
+            for _, value_field in base_field.value_fields:
+                self._check_value_field_key(base_field, value_field, value_field_keys)
 
         # Pressure is always required, even if it isn't a configured field
         pressure_field = self._find_field('Pressure')
@@ -115,9 +204,10 @@ class Regression:
         filter_config = self.config.get('filter') or {}
         self.filters = self._parse_filters(filter_config)
 
-        # fields to read and validate: active fields plus filter fields (which don't need to be x or y fields)
+        # fields to read and validate: active fields, encoded fields used to create value fields, and filter fields
+        # (which don't need to be x or y fields)
         self.filter_fields = list(dict.fromkeys(field for field, _, _, _ in self.filters))
-        self.loaded_fields = list(dict.fromkeys(self.enabled_fields + self.filter_fields))
+        self.loaded_fields = list(dict.fromkeys(self.enabled_fields + self.encoded_fields + self.filter_fields))
 
         # CSV column -> field key, starting with required fields
         columns = {'Date': 'Date', self.pressure_column: 'Pressure', 'Excl': 'Excl'}
@@ -153,11 +243,11 @@ class Regression:
             add_column(ps_field)
 
         # read encoded fields as strings, so numeric codes aren't converted (e.g. '1' to 1.0)
-        encoded_fields = [field for field in self.loaded_fields if field.encoded]
+        string_fields = [field for field in self.loaded_fields if field.encoded]
         self.df = pd.read_csv(data_file, usecols=list(columns),
-                              dtype={field.column: 'string' for field in encoded_fields}).rename(columns=columns)
+                              dtype={field.column: 'string' for field in string_fields}).rename(columns=columns)
         self._check_no_data()
-        for field in encoded_fields:
+        for field in string_fields:
             # blank values are missing
             self.df[field.key] = self.df[field.key].str.strip().replace('', pd.NA)
 
@@ -288,6 +378,9 @@ class Regression:
         # strip outliers (if enabled)
         self._outliers()
 
+        # replace encoded fields with value fields, after filtering so only remaining values are used
+        self._create_value_fields(value_field_keys)
+
         # special case: EPAP requires at least 2 PS values (otherwise EPAP is redundant with Pressure)
         if self._is_field_enabled('EPAP'):
             num_ps_values = self.df['PS'].nunique()
@@ -352,6 +445,68 @@ class Regression:
 
     def _disable_field(self, key: str):
         self._set_enabled_fields([field for field in self.enabled_fields if field.key != key])
+
+    def _check_value_field_key(self, base_field: Field, value_field: Field, value_field_keys: set[str]):
+        """Raise an error if the key is already used, except by its own base field (which it replaces)."""
+        key = value_field.key
+        used_keys = {field.key for field in self.all_fields if field is not base_field}
+        used_keys |= {'Date', 'DateTime', 'Day', 'Pressure', 'Excl'}
+        if key in value_field_keys or key in used_keys:
+            self._error(f"Duplicate field '{key}' in values for '{base_field.key}'")
+        value_field_keys.add(key)
+
+    def _create_value_fields(self, value_field_keys: set[str]):
+        """
+        Replace each encoded field with 0/1 value fields. Missing values are 0 unless null is mapped.
+        Raises an error for unmapped non-null values, unless there is a wildcard or
+        create_fields_for_unknown_encoded_values is set.
+        """
+        new_fields = []
+        for base_field in self.encoded_fields:
+            column = self.df[base_field.key]
+            value_fields = list(base_field.value_fields)
+            mapped_codes = {code for codes, _ in value_fields for code in codes}
+            unmapped = column.notna() & ~column.isin([code for code in mapped_codes if code is not None])
+
+            if unmapped.any() and WILDCARD not in mapped_codes:
+                unmapped_codes = sorted(column[unmapped].unique())
+                if not base_field.create_unknown_fields:
+                    self._log_dates(list(self.df[unmapped]['Date']), 'Unknown value in',
+                                    f"in column '{base_field.column}' ({', '.join(unmapped_codes)})")
+                    self._error()
+                for code in unmapped_codes:
+                    # noinspection PyProtectedMember
+                    value_field = Field._value_field(base_field.key, base_field.name, base_field.plot, code, {})
+                    self._check_value_field_key(base_field, value_field, value_field_keys)
+                    value_fields.append(((code,), value_field))
+
+            # may replace the base field if a value field uses the same key
+            self.df = self.df.drop(columns=base_field.key)
+            constant_names = []
+            multi_x_keys = []
+            for codes, value_field in value_fields:
+                if not value_field.active:
+                    continue
+                matches = column.isin([code for code in codes if code is not None and code != WILDCARD])
+                if WILDCARD in codes:
+                    matches |= unmapped
+                if None in codes:
+                    matches |= column.isna()
+                if matches.nunique() < 2:
+                    constant_names.append(value_field.name)
+                    continue
+                self.df[value_field.key] = matches.astype(float)
+                new_fields.append(value_field)
+                if value_field.multi_x_field:
+                    multi_x_keys.append(value_field.key)
+
+            if constant_names:
+                self._log(f"Skipped '{base_field.name}' fields with only 1 value: {', '.join(constant_names)}")
+            # if exactly one value field is set for every row, each is determined by the others
+            if len(multi_x_keys) > 1 and self.df[multi_x_keys].sum(axis=1).eq(1).all():
+                self._log(f"Warning: '{base_field.name}' fields with 'multi_x_field' are collinear, "
+                          f"remove it from one to use as the baseline: {', '.join(multi_x_keys)}")
+        self._set_enabled_fields(self.enabled_fields + new_fields)
 
     def _filter(self, filtered_df: DataFrame, desc: str):
         if len(filtered_df) != len(self.df):
@@ -688,7 +843,7 @@ class Regression:
     special_filters = {'max_days', 'min_date', 'max_date', 'allow_apap'}
 
     # [filter_key] value that includes all values (no filtering, only ignores the exclusion code)
-    include_all = '*'
+    include_all = WILDCARD
 
     def _parse_filters(self, filter_config: dict) -> list[tuple[Field, str, str, float | str | list]]:
         """
@@ -1086,8 +1241,9 @@ class Regression:
             self._print_field_weights(field_weights, prefix=' -- ')
 
     def _plot_filename(self, y_field: Field, x_field: Field, tags: list[str] | None = None):
-        y_field_name = y_field.key.lower().replace(' ', '_')
-        x_field_name = x_field.key.lower().replace(' ', '_')
+        # value field keys may include characters that aren't valid in filenames, e.g. '*'
+        y_field_name = re.sub(r'[ <>:"/\\|?*]', '_', y_field.key.lower())
+        x_field_name = re.sub(r'[ <>:"/\\|?*]', '_', x_field.key.lower())
         return f'{y_field_name}_{x_field_name}_{self._base_filename(tags)}.png'
 
     def _log_filename(self):

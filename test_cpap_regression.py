@@ -109,6 +109,11 @@ class TestField(unittest.TestCase):
         with self.assertRaises(ValueError):
             Field.from_config({'key': 'Wt', 'impute': 'mean'})
 
+    def test_optional_with_default(self):
+        for default in (0, 'A'):
+            with self.subTest(default=default), self.assertRaisesRegex(ValueError, "'optional' and 'default'"):
+                Field.from_config({'key': 'CC', 'optional': True, 'default': default})
+
     def test_invalid_exclusion_code(self):
         for code in ('LU', '', 1):
             with self.subTest(code=code), self.assertRaises(ValueError):
@@ -303,6 +308,130 @@ class TestEncodedFields(RegressionTestCase):
         for option in ('y_field', 'x_field', 'multi_x_field', 'duration'):
             with self.subTest(option=option), self.assertRaises(ValueError):
                 Field.from_config({'key': 'ND', 'encoded': True, option: True})
+
+
+class TestValueFields(RegressionTestCase):
+    rows = make_rows(5, ND=['IB', '', 'XB', '', 'IB'], Mask=['A', 'B', 'A', 'C*', 'B'])
+
+    def build_field(self, key: str, filters: dict | None = None, rows: list[dict] | None = None,
+                    **options) -> Regression:
+        fields = BASE_FIELDS + [{'key': key, **options}]
+        return self.build(rows=rows or self.rows, fields=fields, filters=filters)
+
+    def x_keys(self, regression: Regression) -> list[str]:
+        return [field.key for field in regression.x_fields if field.key != 'Pressure']
+
+    def test_mapped_values_and_wildcard(self):
+        regression = self.build_field('Mask', encoded_values=[{'value': 'A', 'key': 'Mask A1'}, {'value': 'B'},
+                                                      {'value': '*', 'key': 'Unknown'}])
+        self.assertEqual(self.x_keys(regression), ['Mask A1', 'Mask B', 'Unknown'])
+        self.assertEqual(list(regression.df['Mask A1']), [1, 0, 1, 0, 0])
+        self.assertEqual(list(regression.df['Mask B']), [0, 1, 0, 0, 1])
+        self.assertEqual(list(regression.df['Unknown']), [0, 0, 0, 1, 0])
+        self.assertNotIn('Mask', regression.df)
+        self.assertEqual(regression.multi_x_fields, [])
+
+    def test_base_key_reused_and_null_is_zero(self):
+        regression = self.build_field('ND', name='Dilator', optional=True, encoded_values=[{'value': '*', 'key': 'ND'}])
+        self.assertEqual(list(regression.df['ND']), [1, 0, 1, 0, 1])
+        self.assertEqual(regression.x_fields[-1].name, 'Dilator')
+
+    def test_filter_uses_base_value(self):
+        regression = self.build_field('ND', optional=True, encoded_values=[{'value': '*', 'key': 'ND'}],
+                                      filters={'nd': [None, 'IB']})
+        self.assertEqual(list(regression.df['ND']), [1, 0, 0, 1])
+
+    def test_null_value(self):
+        regression = self.build_field('ND', optional=True, encoded_values=[{'value': None, 'key': 'None'},
+                                                                           {'value': '*', 'key': 'Any'}])
+        self.assertEqual(list(regression.df['None']), [0, 1, 0, 1, 0])
+        self.assertEqual(list(regression.df['Any']), [1, 0, 1, 0, 1])
+
+    def test_grouped_values(self):
+        regression = self.build_field('Mask', encoded_values=[{'value': ['A', 'C*'], 'key': 'AC'}, {'value': 'B'}])
+        self.assertEqual(list(regression.df['AC']), [1, 0, 1, 1, 0])
+
+    def test_unknown_value(self):
+        with self.assertRaises(SystemExit):
+            self.build_field('Mask', encoded_values=[{'value': 'A'}, {'value': 'B'}])
+        self.assertIn("Unknown value in 1 row (20.0%) in column 'Mask' (C*): 2026-01-04", self.output)
+
+    def test_unknown_value_ignored_if_filtered(self):
+        regression = self.build_field('Mask', encoded_values=[{'value': 'A'}, {'value': 'B'}],
+                                      filters={'mask': ['A', 'B']})
+        self.assertEqual(len(regression.df), 4)
+
+    def test_create_fields_for_unknown_encoded_values(self):
+        regression = self.build_field('Mask', name='M', create_fields_for_unknown_encoded_values=True)
+        self.assertEqual(self.x_keys(regression), ['Mask A', 'Mask B', 'Mask C*'])
+        self.assertEqual(regression.x_fields[-1].name, 'M C*')
+        regression = self.build_field('Mask', create_fields_for_unknown_encoded_values=True,
+                                      encoded_values=[{'value': 'A', 'key': 'First'}])
+        self.assertEqual(self.x_keys(regression), ['First', 'Mask B', 'Mask C*'])
+
+    def test_disabled_values(self):
+        regression = self.build_field('Mask', encoded_values=[{'value': 'A', 'enabled': False},
+                                                              {'value': 'B', 'x_field': False},
+                                                      {'value': 'C*'}])
+        self.assertEqual(self.x_keys(regression), ['Mask C*'])
+        self.assertNotIn('Mask A', regression.df)
+
+    def test_disabled_base_field(self):
+        regression = self.build_field('Mask', enabled=False, encoded_values=[{'value': 'A'}])
+        self.assertEqual(self.x_keys(regression), [])
+
+    def test_constant_fields_skipped(self):
+        regression = self.build_field('Mask', encoded_values=[{'value': 'A'}, {'value': 'D'},
+                                                              {'value': '*', 'key': 'Other'}],
+                                      filters={'mask': 'A'})
+        self.assertEqual(self.x_keys(regression), [])
+        self.assertIn("Skipped 'Mask' fields with only 1 value: Mask A, Mask D, Other", self.output)
+
+    def test_collinear_warning(self):
+        values = [{'value': 'A', 'multi_x_field': True}, {'value': '*', 'key': 'Other', 'multi_x_field': True}]
+        self.build_field('Mask', encoded_values=values)
+        self.assertIn('are collinear', self.output)
+        values[1]['multi_x_field'] = False
+        regression = self.build_field('Mask', encoded_values=values)
+        self.assertNotIn('are collinear', self.output)
+        self.assertEqual([field.key for field in regression.multi_x_fields], ['Mask A'])
+
+    def test_plot_inherited(self):
+        regression = self.build_field('Mask', plot=True, encoded_values=[{'value': 'A'},
+                                                                         {'value': '*', 'key': 'Other', 'plot': False}])
+        self.assertEqual([field.plot for field in regression.x_fields[-2:]], [True, False])
+        self.assertTrue(regression.x_fields[-1].discrete)
+
+    def test_duplicate_fields(self):
+        for values in ([{'value': 'A', 'key': 'X'}, {'value': 'B', 'key': 'X'}], [{'value': 'A', 'key': 'CAI'}],
+                       [{'value': 'A', 'key': 'Date'}]):
+            with self.subTest(values=values):
+                with self.assertRaises(SystemExit):
+                    self.build_field('Mask', encoded_values=values)
+                self.assertIn('Duplicate field', self.output)
+
+    def test_key_required(self):
+        for value in (None, '*', ['A', 'B'], ['A']):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "'key' is required"):
+                Field.from_config({'key': 'Mask', 'optional': True, 'encoded_values': [{'value': value}]})
+
+    def test_null_value_with_default(self):
+        with self.assertRaisesRegex(ValueError, 'may not include null if the field has a default'):
+            Field.from_config({'key': 'Mask', 'default': 'A', 'encoded_values': [{'value': None, 'key': 'X'}]})
+
+    def test_invalid_config(self):
+        for options in ({'encoded_values': []}, {'encoded_values': None}, {'encoded_values': [{'key': 'X'}]},
+                        {'encoded_values': ['A']},
+                        {'encoded_values': [{'value': True}]}, {'encoded_values': [{'value': []}]},
+                        {'encoded_values': [{'value': None, 'key': 'X'}]},
+                        {'encoded_values': [{'value': 'A'}, {'value': ['B', 'A'], 'key': 'X'}]},
+                        {'encoded_values': [{'value': 'A', 'y_field': True}]},
+                        {'encoded_values': [{'value': '*', 'key': 'X'}],
+                         'create_fields_for_unknown_encoded_values': True},
+                        {'encoded_values': [{'value': 'A'}], 'x_field': True},
+                        {'create_fields_for_unknown_encoded_values': True, 'multi_x_field': True}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                Field.from_config({'key': 'Mask', **options})
 
 
 class TestDisabledFieldFilters(RegressionTestCase):
@@ -546,7 +675,12 @@ class TestImputeField(RegressionTestCase):
 
 class TestRepoConfig(unittest.TestCase):
     def test_config_fields_and_filters_parse(self):
-        config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), default_config_file)
+        for config_file in (default_config_file, 'bilevel.yaml'):
+            with self.subTest(config_file=config_file):
+                self.check_config(config_file)
+
+    def check_config(self, config_file: str):
+        config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), config_file)
         with open(config_path) as file:
             config = yaml.safe_load(file)
         regression = Regression.__new__(Regression)

@@ -98,11 +98,26 @@ ard:
 # - enabled: false to completely disable the field, including any filters (a field only used for filtering must be
 #     enabled, but doesn't need y_field, x_field, or multi_x_field)
 # - optional: true if the field may be missing (missing rows are skipped per regression, see filter for ~)
-# - default: default value if not set (applied after impute)
+# - default: default value if not set (applied after impute, may not be used with optional)
 # - impute: 'last' to fill missing values with the last known value by date (including excluded/filtered rows)
 # - filter_key: optional key used by filters (defaults to lower-case key)
 # - exclusion_code: optional single-character Excl code ignored when the field is used by a filter
-# - encoded: true if the CSV value is a string code (currently only supported for filtering)
+# - encoded: true if the CSV value is a string code. Encoded fields can be filtered, but may not be a y_field, x_field, or
+#     multi_x_field. Implied by encoded_values and create_fields_for_unknown_encoded_values, only needed for
+#     fields that are only used for filtering.
+# - encoded_values: optional list used to create a 0/1 field for each value of an encoded field (after filtering):
+#   - value: a value, or a list of values to combine in one field. '*' (quotes required) matches any non-null value that
+#       isn't otherwise listed, ~ matches null (field must be optional). Null is 0 for every value if ~ isn't listed.
+#       Values that aren't listed are an error, unless '*' or create_fields_for_unknown_encoded_values is used.
+#   - key: unique key, may be the same as the field key. Required if value is ~, '*', or a list, otherwise defaults
+#       to the field key and value, e.g. Mask BE.
+#   - name: optional display name (defaults to key, or the field name if key is the same as the field key)
+#   - x_field, discrete: true by default
+#   - multi_x_field: false by default. Leave one value unset as the baseline if every row has a value.
+#   - plot: defaults to plot for the field
+#   - title, enabled: same as for fields
+# - create_fields_for_unknown_encoded_values: true to automatically create a field for each value not listed in
+#     encoded_values (may not be used with '*')
 # - duration: true if the CSV value contains a duration, which may either be fractional hours or an H:MM duration
 fields:
   - key: IFL
@@ -249,11 +264,26 @@ fields:
     discrete: true
     enabled: false
   - key: Mask
-    encoded: true
+    encoded_values:
+      - value: BE
+        key: Bleep Eclipse
+      - value: N30i
+        key: AirFit N30i
+      - value: '*'
+        key: Other Mask
+        enabled: false
   - key: MS
     name: Mask Setting
-    encoded: true
+    encoded_values: # unknown value is an error
+      - value: P
+        key: Pillows
+      - value: N
+        key: Nasal
+      - value: FF
+        key: Full Face
   - key: ND
     name: Nasal Dilator
-    encoded: true
     optional: true
+    encoded_values:
+      - value: '*'
+        key: ND # only track whether nasal dilator was used, not specific type
