@@ -176,8 +176,20 @@ fields:
     name: User Flag 1+2
     title: Brief Flow 2 (50% for 6s)
     y_field: true
+  - key: SB
+    name: Steady Breathing %
+    y_field: true
   - key: IDC # Inspiratory Duty Cycle (Ti/Ttot)
     name: Inspiratory Duty Cycle
+    y_field: true
+  - key: MV995
+    name: Minute Ventilation 99.5%
+    y_field: true
+  - key: RespRt
+    name: Median Respiration Rate
+    y_field: true
+  - key: TIA
+    name: Time in Apnea (s)
     y_field: true
   - key: PC
     name: Pulse Changes / Hr
