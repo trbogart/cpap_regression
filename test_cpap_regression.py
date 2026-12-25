@@ -91,6 +91,7 @@ class TestField(unittest.TestCase):
         self.assertIsNone(field.exclusion_code)
         self.assertFalse(field.duration)
         self.assertTrue(field.enabled)
+        self.assertTrue(field.plot)
         self.assertFalse(field.active)  # not an x, y, or multi_x field
 
     def test_custom_values(self):
@@ -385,21 +386,15 @@ class TestValueFields(RegressionTestCase):
                                                               {'value': '*', 'key': 'Other'}],
                                       filters={'mask': 'A'})
         self.assertEqual(self.x_keys(regression), [])
-        self.assertIn("\nFields with only 1 value: Mask = A", self.output)
-
-    def test_collinear_warning(self):
-        values = [{'value': 'A', 'multi_x_field': True}, {'value': '*', 'key': 'Other', 'multi_x_field': True}]
-        self.build_field('Mask', encoded_values=values)
-        self.assertIn('are collinear', self.output)
-        values[1]['multi_x_field'] = False
-        regression = self.build_field('Mask', encoded_values=values)
-        self.assertNotIn('are collinear', self.output)
-        self.assertEqual([field.key for field in regression.multi_x_fields], ['Mask A'])
+        self.assertIn("\nExcluded fields with only 1 value: Mask = A", self.output)
 
     def test_plot_inherited(self):
         regression = self.build_field('Mask', plot=True, encoded_values=[{'value': 'A'},
                                                                          {'value': '*', 'key': 'Other', 'plot': False}])
         self.assertEqual([field.plot for field in regression.x_fields[-2:]], [True, False])
+        regression = self.build_field('Mask', plot=False, encoded_values=[{'value': 'A'}, {'value': 'B', 'plot': True},
+                                                                          {'value': 'C*'}])
+        self.assertEqual([field.plot for field in regression.x_fields[-3:]], [False, True, False])
         self.assertTrue(regression.x_fields[-1].discrete)
 
     def test_duplicate_fields(self):
@@ -444,7 +439,7 @@ class TestSingleValueFields(RegressionTestCase):
             {'key': 'Mask', 'encoded_values': [{'value': 'A'}, {'value': 'B'}, {'value': 'C'}]},
         ]
         regression = self.build(rows=rows, fields=fields, filters={'max_avglr': 1, 'min_usage': 6})
-        self.assertIn('Fields with only 1 value: AvgLR = 0.5, Mask C = 0, PC = missing, Usage = 7.5\n',
+        self.assertIn('Excluded fields with only 1 value: AvgLR = 0.5, Mask C = 0, PC = missing, Usage = 7.5\n',
                       self.output)
         self.assertEqual(self.output.count('only 1 value'), 1)
         self.assertEqual([field.key for field in regression.enabled_fields], ['CAI', 'Pressure', 'Mask A', 'Mask B'])
@@ -455,7 +450,7 @@ class TestSingleValueFields(RegressionTestCase):
         self.build(rows=rows, fields=fields, filters={'mask': '*'})
         self.assertNotIn('only 1 value', self.output)
         self.build(rows=rows, fields=fields, filters={'mask': 'B'})
-        self.assertLess(self.output.index("for 'mask' (B)"), self.output.index('Fields with only 1 value: Mask = B'))
+        self.assertLess(self.output.index("for 'mask' (B)"), self.output.index('Excluded fields with only 1 value: Mask = B'))
 
     def test_unused_field_not_logged(self):
         self.build()  # PS only has 1 value, but isn't used
@@ -594,32 +589,97 @@ class TestFilterValidation(RegressionTestCase):
         self.assertEqual(len(regression.df), 2)
 
 
-class TestEpap(RegressionTestCase):
-    fields = BASE_FIELDS[:4] + [
-        {'key': 'PS', 'column': 'EPR', 'default': 0, 'exclusion_code': 'E', 'multi_x_field': True},
-        {'key': 'EPAP', 'x_field': True},
-    ]
+class TestMultiXRedundancy(RegressionTestCase):
+    fields = [{'key': 'CAI', 'y_field': True}, {'key': 'PC', 'y_field': True, 'optional': True}] + [
+        {'key': key, 'multi_x_field': True} for key in ('Pressure', 'EPAP', 'PS')]
+    epaps = [5.0, 7.0, 6.0, 8.0, 5.0, 7.0, 5.0, 8.0]
+    ps = [3.0, 3.2, 4.0, 3.4, 5.0, 4.4, 3.8, 4.8]
 
-    def test_ps_and_epap_multi_x_conflict(self):
-        fields = self.fields[:-1] + [{'key': 'EPAP', 'multi_x_field': True}]
-        self.assertBuildFails("may not both be enabled with 'multi_x_field'", fields=fields)
+    def build_pressures(self, epaps: list[float] | None = None, fields: list[dict] | None = None,
+                        max_r2: float | None = None, **columns) -> Regression:
+        epaps = epaps or self.epaps
+        pressures = [epap + ps for epap, ps in zip(epaps, self.ps)]
+        rows = make_rows(8, Pressure=pressures, EPAP=epaps, PS=self.ps, **columns)
+        return self.build(rows=rows, fields=fields or self.fields, multi_x_redundancy={'max_r2': max_r2})
 
-    def test_epap_calculated_when_missing(self):
-        rows = make_rows(3, Excl=['E', 'E', 'E'], EPR=[1, 2, 3])
-        regression = self.build(rows=rows, fields=self.fields, filters={'ps': '*'})
-        self.assertIn("'EPAP' not in data file", self.output)
-        self.assertEqual(list(regression.df['EPAP'].round(6)), [6.0, 5.2, 4.4])
-        self.assertTrue(regression._is_field_enabled('EPAP'))
+    def x_keys(self, regression: Regression, y_key: str = 'CAI') -> list[str]:
+        y_field = next(field for field in regression.y_fields if field.key == y_key)
+        return list(regression._multi_xy(y_field)[0].columns)
 
-    def test_epap_disabled_with_single_ps_value(self):
-        regression = self.build(fields=self.fields)
-        self.assertFalse(regression._is_field_enabled('EPAP'))
-        self.assertIn("Disabled 'EPAP'", self.output)
+    def test_third_pressure_field_dropped(self):
+        pressures = [epap + ps for epap, ps in zip(self.epaps, self.ps)]
+        for y, best in ((pressures, 'Pressure'), (self.epaps, 'EPAP'), ([-ps for ps in self.ps], 'PS')):
+            for max_r2 in (None, 0.99, 1):
+                with self.subTest(best=best, max_r2=max_r2):
+                    keys = self.x_keys(self.build_pressures(CAI=y, max_r2=max_r2))
+                    self.assertEqual(len(keys), 2)
+                    self.assertIn(best, keys)
 
-    def test_epap_disabled_without_ps(self):
-        fields = BASE_FIELDS + [{'key': 'EPAP', 'x_field': True}]
-        regression = self.build(fields=fields)
-        self.assertFalse(regression._is_field_enabled('EPAP'))
+    def test_selected_for_each_y_field(self):
+        pressures = [epap + ps for epap, ps in zip(self.epaps, self.ps)]
+        regression = self.build_pressures(CAI=pressures, PC=self.epaps, max_r2=0.5)
+        self.assertIn('Pressure', self.x_keys(regression, 'CAI'))
+        self.assertIn('EPAP', self.x_keys(regression, 'PC'))
+        self.assertNotIn('Pressure', self.x_keys(regression, 'PC'))
+        self.assertEqual([field.key for field in regression.multi_x_fields], ['Pressure', 'EPAP', 'PS'])
+
+    def date_fields(self) -> list[dict]:
+        return self.fields[:1] + [{'key': key, 'multi_x_field': True} for key in ('Day', 'Wt')]
+
+    def test_best_of_redundant_pair(self):
+        weights = [210.0, 209.8, 209.9, 209.5, 209.4, 209.3, 209.0, 208.9]
+        self.assertEqual(self.x_keys(self.build_pressures(fields=self.date_fields(), Wt=weights, CAI=weights)), ['Wt'])
+        self.assertEqual(self.x_keys(self.build_pressures(fields=self.date_fields(), Wt=weights, CAI=range(8))), ['Day'])
+        # not exactly redundant
+        regression = self.build_pressures(fields=self.date_fields(), Wt=weights, CAI=weights, max_r2=1)
+        self.assertEqual(self.x_keys(regression), ['Day', 'Wt'])
+
+    def test_unrelated_fields_kept_regardless_of_fit(self):
+        weights = [210.0, 208.0, 211.0, 209.0, 208.5, 210.5, 209.5, 210.0]
+        regression = self.build_pressures(fields=self.date_fields(), Wt=weights, CAI=range(8))
+        self.assertEqual(self.x_keys(regression), ['Day', 'Wt'])
+
+    def test_tie_keeps_first(self):
+        fields = self.fields[:1] + [{'key': key, 'multi_x_field': True} for key in ('Day', 'Wt')]
+        weights = [210.0 - i for i in range(8)]  # exactly collinear with Day
+        for x_fields, expected in ((fields, 'Day'), (fields[::-1], 'Wt')):
+            with self.subTest(expected=expected):
+                regression = self.build_pressures(fields=x_fields, Wt=weights, CAI=[1, 3, 2, 5, 4, 7, 6, 8])
+                self.assertEqual(self.x_keys(regression), [expected])
+
+    def test_constant_after_dropping_missing_y(self):
+        # EPAP is constant when PC is available
+        regression = self.build_pressures(epaps=[5.0, 5.0, 5.0, 5.0, 8.0, 9.0, 7.0, 6.0],
+                                          fields=self.fields[:4], PC=[1, 3, 2, 5, '', '', '', ''], max_r2=1)
+        self.assertEqual(self.x_keys(regression, 'PC'), ['Pressure'])
+        self.assertEqual(self.x_keys(regression, 'CAI'), ['Pressure', 'EPAP'])
+
+    def test_constant_y(self):
+        regression = self.build_pressures(CAI=[1, 1, 1, 1, 1, 1, 1, 2], PC=[4, 4, 4, 4, 4, 4, 4, ''])
+        self.assertEqual(len(self.x_keys(regression, 'CAI')), 2)
+
+    def test_encoded_values_for_every_row(self):
+        values = [{'value': value, 'multi_x_field': True} for value in ('A', 'B', 'C')]
+        fields = self.fields[:1] + [{'key': 'Mask', 'encoded_values': values}]
+        regression = self.build_pressures(fields=fields, CAI=[1, 5, 1, 5, 2, 1, 5, 3],
+                                          Mask=['A', 'B', 'A', 'B', 'C', 'A', 'B', 'C'])
+        keys = self.x_keys(regression)
+        self.assertEqual(len(keys), 2)  # any 2 determine the third
+        self.assertIn('Mask B', keys)
+
+    def test_invalid_max_r2(self):
+        for max_r2 in (-0.1, 0, 1.1):
+            with self.subTest(max_r2=max_r2), self.assertRaises(SystemExit):
+                self.build_pressures(max_r2=max_r2)
+
+    def test_weights_match_fields(self):
+        regression = self.build_pressures(CAI=self.epaps)
+        x, _ = regression._multi_xy(regression.y_fields[0])
+        x = x[['EPAP']]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            regression._print_multi_field_weights(regression.y_fields[0], x, [0.9])
+        self.assertEqual(out.getvalue().splitlines(), ['- CAI (dropped Pressure, PS):', ' -- EPAP: 0.900'])
 
 
 class TestColumns(RegressionTestCase):
@@ -636,6 +696,7 @@ class TestColumns(RegressionTestCase):
             del row['EPR']
             row['IPAP'] = row.pop('Pressure') + 4
             row['PS'] = 3 + i
+            row['EPAP'] = 6.5 + i
         return rows
 
     def test_column_and_name_defaults(self):
@@ -648,17 +709,8 @@ class TestColumns(RegressionTestCase):
                                 filters={'min_pressure': 11.1, 'ps': '*'})
         self.assertEqual(list(regression.df['Pressure']), [11.2, 11.4])
         self.assertEqual(list(regression.df['PS']), [4, 5])
-        self.assertIn("calculating from 'IPAP' and 'PS'", self.output)
-        self.assertEqual(list(regression.df['EPAP'].round(6)), [7.2, 6.4])
+        self.assertEqual(list(regression.df['EPAP']), [7.5, 8.5])
         self.assertEqual(regression.pressure_name, 'IPAP')
-
-    def test_bilevel_epap_from_csv(self):
-        rows = self.bilevel_rows()
-        for row in rows:
-            row['EPAP'] = 6.5
-        regression = self.build(rows=rows, fields=self.bilevel_fields)
-        self.assertFalse(regression.calculate_epap)
-        self.assertEqual(list(regression.df['EPAP']), [6.5] * 3)
 
     def test_pressure_column_without_pressure_field(self):
         regression = self.build(fields=[{'key': 'CAI', 'y_field': True}])

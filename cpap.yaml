@@ -34,7 +34,7 @@ filter:
   max_pressure:  # optional max Pressure/IPAP
   max_leak_rate: 0.5  # optional max AvgLR (L/min), L exclusion code
   min_usage: 6.5 # optional min Usage (hrs), U exclusion code
-  ps:  # optional allowed PS/EPR value(s), E exclusion code (never set with bilevel)
+  ps:  # optional allowed PS/EPR value(s), E exclusion code (not used with bilevel)
   cc:  # optional allowed cervical collar value(s), no exclusion code
   ns:  # optional allowed night shift value(s), no exclusion code
   mask:  # optional allowed mask code(s), no exclusion code
@@ -49,48 +49,50 @@ next_pressure:
   last_pressure_boost: 0 # optional boost for most recent pressure (positive number reduces adjusted count, making it more likely to be selected)
   random_sigma: 0.2 # optional sigma used to randomly adjust counts (low value for tie-breaker, larger value for more randomization)
   pressure_boosts: # dictionary of pressure boosts (positive number reduces adjusted count)
-  center_weight: 1 # optional multiplier applied to distance from pressure that will center mean
+  center_weight: 1 # optional multiplier applied to distance from pressure that will center the mean
   verbose: true
 all_correlations:
   enabled: false # true to run correlations between all enabled fields
   num_correlations: # optional number of correlations to display between all fields (null to display all)
-  min_correlation: 0.5 # optional minimum correlation to display (default 0)
+  min_correlation: 0.6 # optional minimum correlation to display (default 0)
 correlation:
-  enabled: true # true to enable linear regression (including correlation and plotting)
+  enabled: true # true to display correlations for each field in x_fields
   num_correlations:  # optional number of correlations to display for field in x_fields (null to display all)
-  min_correlation: 0.5 # optional minimum correlation to display (default 0)
+  min_correlation: 0.6 # optional minimum correlation to display (default 0)
 r2:
   linear:
-    display: true # true to display a list linear R² scores (will still be shown on plots if false)
+    display: true # true to display a list of linear R² scores (will still be shown on plots if false)
     adjusted: false # true to use adjusted R² score for linear
   quadratic:
-    display: true # true to display quadratic R² scores (will still be shown on plots if false)
-    adjusted: true # true to use quadratic R² score for linear
+    display: true # true to display a list of quadratic R² scores (will still be shown on plots if false)
+    adjusted: true # true to use adjusted R² score for quadratic
   num_scores:  # optional number of R² scores to display for field in x_fields (null to display all)
-  min_score: 0.25 # optional minimum R² score to display (default 0)
+  min_score: 0.36 # optional minimum R² score to display (default 0)
 plot:
   enabled: true # true to enable plotting when enabled for both x and y fields
-  box: false # true for box plot
+  box: false # true to include box plots for discrete x fields
   linear: true # true to plot scatter plot and linear regression
-  quadratic: false # include plot scatter plot and quadratic regression (combined with linear if both are true)
-  min_r2: 0.25 # optional min R² score (either linear or quadratic) to display graphs
+  quadratic: false # true to plot scatter plot and quadratic regression (combined with linear if both are true)
+  min_r2: 0.36 # optional min R² score (either linear or quadratic) to display graphs
   save: false # save plots
+multi_x_redundancy: # best fitting multi_x_fields are selected for each y_field, dropping any that are redundant
+  max_r2:  # optional R² score for predicting a field from the selected fields to drop it (default 0.9, 1 for exact only)
 elastic_net:
   enabled: true # true to enable ElasticNet regression using multi_x_field
   alpha: 0.2 # alpha for ElasticNet regression
   l1_ratio: 1.0 # l1_ratio for ElasticNet regression
 bayesian_ridge:
-  enabled: false # perform BayesianRidge regression using multi_x_field
+  enabled: false # true to enable BayesianRidge regression using multi_x_field
   min_weight: 0.2 # optional minimum BayesianRidge weight to print (default 0)
 ard:
-  enabled: true # perform ARD Bayesian regression using multi_x_field
+  enabled: true # true to enable ARD Bayesian regression using multi_x_field
   min_weight: 0.2 # optional minimum ARD weight to print (default 0)
 # fields
 # - key: unique key for the field, also the CSV column unless column is set
 # - column: optional CSV column (defaults to key)
 # - name: optional display name (defaults to column)
 # - title: optional title for plotting (defaults to name)
-# - plot: true to enable linear/quadratic plotting (must be true for both fields and globally enabled)
+# - plot: false to disable linear/quadratic plotting (must be true for both fields and globally enabled)
 # - y_field: true if used as a y field (will also be used for regularization unless multi_x_field is true)
 # - x_field: true if used as an x field for correlation and linear regression
 # - multi_x_field: true if used as an x field for regularization (e.g. ElasticNet)
@@ -113,7 +115,7 @@ ard:
 #       to the field key and value, e.g. Mask BE.
 #   - name: optional display name (defaults to key, or the field name if key is the same as the field key)
 #   - x_field, discrete: true by default
-#   - multi_x_field: false by default. Leave one value unset as the baseline if every row has a value.
+#   - multi_x_field: false by default.
 #   - plot: defaults to plot for the field
 #   - title, enabled: same as for fields
 # - create_fields_for_unknown_encoded_values: true to automatically create a field for each value not listed in
@@ -123,7 +125,6 @@ fields:
   - key: IFL
     title: IFL Symptom Risk %
     y_field: true
-    plot: true
     # https://airwaylab.app/glossary/flow-limitation
     # Partial narrowing of the upper airway during inspiration that restricts airflow without complete collapse.
   - key: GI Sk # Glasgow Index - Skew
@@ -145,7 +146,6 @@ fields:
     # which can accompany cycling between obstruction and recovery.
   - key: NED RDI # NED estimated RDI (Respiratory Disturbance Index) - https://airwaylab.app/glossary/rdi
     y_field: true
-    plot: true
     # The total number of respiratory events per hour, including apneas, hypopneas, and RERAs.
     # A more comprehensive measure than AHI alone.
     # AirwayLab estimates RDI by combining detected RERAs (NED engine) with detected hypopneas (flow amplitude drops
@@ -155,27 +155,19 @@ fields:
   - key: BOI # Brief Obstruction Index
     name: Brief Obstruction Index
     y_field: true
-    plot: true
-  - key: RDI # RERA (Respiratory Effort-Related Arousal, CPAP)
+  - key: RDI # Respiratory Disturbance Index (from CPAP)
     y_field: true
-    # https://airwaylab.app/glossary/rera
-    # A sequence of flow-limited breaths that terminates in a cortical arousal without meeting criteria for apnea or
-    # hypopnea. A hallmark of Upper Airway Resistance Syndrome.
-    # Good < 5/hr, Borderline 5-10/h4, Elevated > 10/hr
   - key: CAI # Central Apnea Index (CPAP)
     y_field: true
-    plot: true
   - key: AvgFL # Average flow limitation (0-1, CPAP)
     name: Average Flow Limitation
     y_field: true
-    plot: true
   - key: 95%FL # 95%ile Flow Limitation (0-1, CPAP)
     name: 95% Flow Limitation
     y_field: false
   - key: AmpCV
     name: Amplitude CV
     y_field: true
-    plot: true
   - key: UF1
     name: User Flag 1
     title: Brief Flow 1 (50% for 8s)
@@ -183,42 +175,33 @@ fields:
     name: User Flag 1+2
     title: Brief Flow 2 (50% for 6s)
     y_field: true
-    plot: true
   - key: IDC # Inspiratory Duty Cycle (Ti/Ttot)
     name: Inspiratory Duty Cycle
     y_field: true
-    plot: true
   - key: PC
     name: Pulse Changes / Hr
     title: Pulse Changes (10 bpm) / Hr
     y_field: true
-    plot: false
     optional: true # requires oximetry, not present all nights
   - key: ODI
     name: SpO2 Drops / Hr
     title: SpO2 Drops (3%) / Hr
     y_field: true
-    plot: false
     optional: true # requires oximetry, not present all nights
   - key: Reg
     name: Regularity
     y_field: true
-    plot: true
   - key: Period
     name: Periodicity
     y_field: true
-    plot: true
   - key: RP
     name: Restless Periods / Hr
     y_field: true
-    plot: true
   - key: Aw
     name: Awakenings / Hr
     y_field: true
-    plot: true
-  - key: AvgLR # Average leak rage (L/min, CPAP)
+  - key: AvgLR # Average leak rate (L/min, CPAP)
     name: Average Leak Rate
-    plot: false
     multi_x_field: true
     filter_key: leak_rate
     exclusion_code: L
@@ -226,31 +209,29 @@ fields:
     duration: true
     exclusion_code: U
   - key: Day # numeric date
-    plot: false
+    name: Date
     multi_x_field: true
-  - key: Pressure # Average pressure/IPAP (required)
+  - key: Pressure # Average Pressure/IPAP (required)
     column: Pressure # Pressure for CPAP, IPAP for bilevel
-    plot: true
     discrete: true # Will be rounded to nearest pressure bucket for APAP
     x_field: true
     multi_x_field: true
+    enabled: true
+  - key: EPAP
+    discrete: true
+    multi_x_field: true
+    enabled: false # bilevel only
+  - key: PS # Pressure Support/Relief (Pressure/IPAP - EPAP), excluded with E exclusion code by default with CPAP
+    column: EPR # EPR for CPAP, PS for bilevel
+    discrete: true
+    default: 0
+    x_field: true
+    multi_x_field: true
+    exclusion_code: E # no effect with bilevel
   - key: Wt # Weekly rolling weight (for long-term regression)
     name: Weight
     multi_x_field: true
     impute: last # missing values use the last known weight
-    enabled: false
-  - key: PS # Pressure support (Pressure - EPAP), nights with PS ignored by default, see ps filter
-    column: PS # EPR for CPAP, PS for bilevel
-    x_field: true
-    multi_x_field: true # may not include both PS and EPAP as multi_x_fields, as it will cause unpredictable results
-    default: 0
-    discrete: true
-    enabled: false
-    exclusion_code: E # CPAP only
-  - key: EPAP # calculated if missing, ignored if PS/EPR is disabled (the default) or if there aren't at least 2 PS/EPR values
-    x_field: true
-    multi_x_field: false # may not include both PS/EPR and EPAP as multi_x_fields, as it will cause unpredictable results
-    discrete: true
   - key: CC
     name: Cervical Collar
     multi_x_field: true
@@ -259,27 +240,26 @@ fields:
     enabled: false
   - key: NS
     name: Night Shift
+    discrete: true
     multi_x_field: true
     default: 0
-    discrete: true
     enabled: false
   - key: Cy
     name: Cycle
+    discrete: true
     x_field: true
     multi_x_field: true
-    plot: true
     enabled: false # bilevel only
   - key: Tr
     name: Trigger
+    discrete: true
     x_field: true
     multi_x_field: true
-    plot: true
     enabled: false # bilevel only
   - key: TiMax
     name: Ti Max
     x_field: true
     multi_x_field: true
-    plot: true
     enabled: false # bilevel only
   - key: Mask
     encoded_values:

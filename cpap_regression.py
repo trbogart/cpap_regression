@@ -60,7 +60,7 @@ class Field:
         column = field_config.get('column') or key
         name = field_config['name'] if 'name' in field_config else column
         title = field_config['title'] if 'title' in field_config else name
-        plot = field_config['plot'] if 'plot' in field_config else False
+        plot = field_config['plot'] if 'plot' in field_config else True
         y_field = field_config['y_field'] if 'y_field' in field_config else False
         x_field = field_config['x_field'] if 'x_field' in field_config else False
         multi_x_field = field_config['multi_x_field'] if 'multi_x_field' in field_config else False
@@ -190,15 +190,13 @@ class Regression:
         self.pressure_column = pressure_field.column if pressure_field else 'Pressure'
         self.pressure_name = pressure_field.name if pressure_field else 'Pressure'
 
-        # EPAP = Pressure - PS (pressure support: EPR for CPAP, or IPAP - EPAP for bilevel), so PS and EPAP together
-        # are collinear with Pressure
-        multi_x_keys = {field.key for field in self.multi_x_fields}
-        if 'PS' in multi_x_keys and 'EPAP' in multi_x_keys:
-            self._error("'PS' and 'EPAP' may not both be enabled with 'multi_x_field'")
+        # multi x fields are redundant if at least this much of their variance is explained by better fitting fields
+        redundancy_config = self.config.get('multi_x_redundancy') or {}
+        max_r2 = redundancy_config.get('max_r2')
+        self.max_redundancy_r2: float = 0.9 if max_r2 is None else max_r2
+        if not 0 < self.max_redundancy_r2 <= 1:
+            self._error(f"Invalid 'multi_x_redundancy' max_r2 (must be > 0 and <= 1): {self.max_redundancy_r2}")
 
-        # special case: EPAP is only useful if PS is active (otherwise EPAP is redundant with Pressure)
-        if self._is_field_enabled('EPAP') and not self._is_field_enabled('PS'):
-            self._disable_field('EPAP')
         self.num_days = None  # will be calculated later
 
         filter_config = self.config.get('filter') or {}
@@ -225,22 +223,6 @@ class Regression:
 
         data_file = self.config['data_file']
         self._log(f'Reading data file {data_file}')
-
-        # EPAP may be calculated from Pressure and PS if not in the CSV
-        self.calculate_epap = False
-        epap_field = next((field for field in self.loaded_fields if field.key == 'EPAP'), None)
-        if epap_field is not None and epap_field.column not in pd.read_csv(data_file, nrows=0).columns:
-            # PS is required (and validated) even if not enabled
-            ps_field = self._find_field('PS')
-            if ps_field is None:
-                self._error(f"'{epap_field.column}' not in data file and can't be calculated without a 'PS' field")
-            self._log(f"'{epap_field.column}' not in data file, "
-                      f"calculating from '{self.pressure_column}' and '{ps_field.column}'")
-            self.calculate_epap = True
-            del columns[epap_field.column]
-            if ps_field not in self.loaded_fields:
-                self.loaded_fields.append(ps_field)
-            add_column(ps_field)
 
         # read encoded fields as strings, so numeric codes aren't converted (e.g. '1' to 1.0)
         string_fields = [field for field in self.loaded_fields if field.encoded]
@@ -329,8 +311,6 @@ class Regression:
         # convert all remaining columns (including filter fields) to numeric values (unless encoded), raising any error
         invalid_data = False
         for field in self.loaded_fields:
-            if field.key == 'EPAP' and self.calculate_epap:
-                continue  # calculated below from (validated) Pressure and PS
             if not field.encoded:
                 self.df[field.key] = pd.to_numeric(self.df[field.key], errors='coerce')
             isna = self.df[field.key].isna()
@@ -341,10 +321,6 @@ class Regression:
                 invalid_data = True
         if invalid_data:
             self._error()
-
-        if self.calculate_epap:
-            # uses the true (average) Pressure, before conversion to valid pressures
-            self.df['EPAP'] = self.df['Pressure'] - self.df['PS']
 
         date_counts = self.df['Date'].value_counts()
         if date_counts.iloc[0] > 1:
@@ -383,13 +359,6 @@ class Regression:
 
         # replace encoded fields with value fields, after filtering so only remaining values are used
         self._create_value_fields(value_field_keys)
-
-        # special case: EPAP requires at least 2 PS values (otherwise EPAP is redundant with Pressure)
-        if self._is_field_enabled('EPAP'):
-            num_ps_values = self.df['PS'].nunique()
-            if num_ps_values < 2:
-                self._log(f"Disabled 'EPAP': requires at least 2 'PS' values (found {num_ps_values})")
-                self._disable_field('EPAP')
 
         self._disable_single_value_fields()
 
@@ -448,9 +417,6 @@ class Regression:
     def _is_field_enabled(self, key: str) -> bool:
         return any(field.key == key for field in self.enabled_fields)
 
-    def _disable_field(self, key: str):
-        self._set_enabled_fields([field for field in self.enabled_fields if field.key != key])
-
     def _check_value_field_key(self, base_field: Field, value_field: Field, value_field_keys: set[str]):
         """Raise an error if the key is already used, except by its own base field (which it replaces)."""
         key = value_field.key
@@ -491,7 +457,6 @@ class Regression:
                 # every value field would also have only 1 value
                 self._add_single_value(base_field, column)
                 continue
-            multi_x_keys = []
             for codes, value_field in value_fields:
                 if not value_field.active:
                     continue
@@ -502,13 +467,7 @@ class Regression:
                     matches |= column.isna()
                 self.df[value_field.key] = matches.astype(float)
                 new_fields.append(value_field)
-                if value_field.multi_x_field:
-                    multi_x_keys.append(value_field.key)
 
-            # if exactly one value field is set for every row, each is determined by the others
-            if len(multi_x_keys) > 1 and self.df[multi_x_keys].sum(axis=1).eq(1).all():
-                self._log(f"Warning: '{base_field.name}' fields with 'multi_x_field' are collinear, "
-                          f"remove it from one to use as the baseline: {', '.join(multi_x_keys)}")
         self._set_enabled_fields(self.enabled_fields + new_fields)
 
     def _add_single_value(self, field: Field, column: pd.Series):
@@ -526,7 +485,7 @@ class Regression:
             if not field.has_value_fields and self.df[field.key].nunique() < 2:
                 self._add_single_value(field, self.df[field.key])
         if self.single_values:
-            self._log(f'\nFields with only 1 value: {', '.join(sorted(self.single_values.values()))}')
+            self._log(f'\nExcluded fields with only 1 value: {', '.join(sorted(self.single_values.values()))}')
             self._set_enabled_fields([field for field in self.enabled_fields if field not in self.single_values])
 
     def _filter(self, filtered_df: DataFrame, desc: str):
@@ -1207,6 +1166,7 @@ class Regression:
         Return scaled multi_x_fields and (optionally scaled) y_field, dropping rows where any of them are missing
         (optional fields). Scaling happens after dropping so each regression is fit on standardized data, and the
         index is preserved so rows stay aligned with self.df. Returns None (and logs) if there is insufficient data.
+        Redundant multi_x_fields are excluded, see _select_multi_x_keys.
         """
         x_keys = [field.key for field in self.multi_x_fields]
         data = self.df[list(dict.fromkeys(x_keys + [y_field.key]))].dropna()
@@ -1215,11 +1175,45 @@ class Regression:
             self._log(f'- {y_field.name}: skipped, insufficient data (N={len(data)}, {n_missing} missing)')
             return None
 
+        x_keys = self._select_multi_x_keys(data, y_field.key)
         x = pd.DataFrame(StandardScaler().fit_transform(data[x_keys]), columns=x_keys, index=data.index)
         y = data[y_field.key]
         if scale_y:
             y = pd.Series(StandardScaler().fit_transform(y.to_frame()).ravel(), name=y_field.key, index=data.index)
         return x, y
+
+    @staticmethod
+    def _multi_r2(x: DataFrame, y: pd.Series) -> float:
+        """Unadjusted R² score for a linear fit of y using all columns in x (0 if y is constant)."""
+        y_centered = y.to_numpy(dtype=float) - y.mean()
+        total = (y_centered ** 2).sum()
+        if y.nunique() < 2 or total == 0:
+            return 0.0
+        x_scaled = StandardScaler().fit_transform(x)
+        coef = np.linalg.lstsq(x_scaled, y_centered, rcond=None)[0]
+        return 1 - ((y_centered - x_scaled @ coef) ** 2).sum() / total
+
+    def _select_multi_x_keys(self, data: DataFrame, y_key: str) -> list[str]:
+        """
+        Keys for multi_x_fields that aren't redundant, in config order. Repeatedly selects the field that most improves
+        the fit for the y field (the first in config order if tied), then drops any remaining fields that are mostly
+        explained by the selected fields. Fields are never dropped for a poor fit, which is left to regularization.
+        """
+        # fields may be constant after dropping rows with missing values
+        remaining = [field.key for field in self.multi_x_fields if data[field.key].nunique() > 1]
+        selected = []
+        while remaining:
+            best_key, best_r2 = None, 0.0
+            for key in remaining:
+                # all candidates add 1 field, so adjusted R² would result in the same order
+                r2 = self._multi_r2(data[selected + [key]], data[y_key])
+                if best_key is None or (r2 > best_r2 and not np.isclose(r2, best_r2)):
+                    best_key, best_r2 = key, r2
+            selected.append(best_key)
+            # small tolerance so exactly redundant fields are always dropped
+            remaining = [key for key in remaining if key != best_key
+                         and self._multi_r2(data[selected], data[key]) < self.max_redundancy_r2 - 1e-9]
+        return [field.key for field in self.multi_x_fields if field.key in selected]
 
     def _elastic_net(self):
         config = self.config['elastic_net']
@@ -1234,7 +1228,7 @@ class Regression:
                 if xy is None:
                     continue
                 model.fit(*xy)
-                self._print_multi_field_weights(y_field, model.coef_, n=len(xy[1]))
+                self._print_multi_field_weights(y_field, xy[0], model.coef_)
 
     def _bayesian_ridge(self):
         config = self.config['bayesian_ridge']
@@ -1246,7 +1240,7 @@ class Regression:
                 if xy is None:
                     continue
                 model = BayesianRidge().fit(*xy)
-                self._print_multi_field_weights(y_field, model.coef_, min_weight, n=len(xy[1]))
+                self._print_multi_field_weights(y_field, xy[0], model.coef_, min_weight)
 
     def _ard(self):
         config = self.config['ard']
@@ -1258,19 +1252,21 @@ class Regression:
                 if xy is None:
                     continue
                 model = ARDRegression().fit(*xy)
-                self._print_multi_field_weights(y_field, model.coef_, min_weight, n=len(xy[1]))
+                self._print_multi_field_weights(y_field, xy[0], model.coef_, min_weight)
 
-    def _print_multi_field_weights(self, field: Field, weights: np.ndarray, min_weight: float = 0,
-                                   n: int | None = None):
-        if min_weight:
-            field_weights = [(self.multi_x_fields[i], weight) for i, weight in enumerate(weights)
-                             if abs(weight) >= min_weight]
-        else:
-            field_weights = [(self.multi_x_fields[i], weight) for i, weight in enumerate(weights)
-                             if weight != 0]
+    def _print_multi_field_weights(self, field: Field, x: DataFrame, weights: np.ndarray, min_weight: float = 0):
+        weights_by_key = dict(zip(x.columns, weights))
+        field_weights = [(x_field, weights_by_key[x_field.key]) for x_field in self.multi_x_fields
+                         if x_field.key in weights_by_key]
+        field_weights = [(x_field, weight) for x_field, weight in field_weights
+                         if (abs(weight) >= min_weight if min_weight else weight != 0)]
         if field_weights:
-            n_str = f' (N={n})' if n is not None and n != len(self.df) else ''
-            self._log(f'- {field.name}{n_str}:')
+            notes = [f'N={len(x)}'] if len(x) != len(self.df) else []
+            dropped = [x_field.name for x_field in self.multi_x_fields if x_field.key not in weights_by_key]
+            if dropped:
+                notes.append(f'dropped {', '.join(dropped)}')
+            notes_str = f' ({', '.join(notes)})' if notes else ''
+            self._log(f'- {field.name}{notes_str}:')
             self._print_field_weights(field_weights, prefix=' -- ')
 
     def _plot_filename(self, y_field: Field, x_field: Field, tags: list[str] | None = None):
