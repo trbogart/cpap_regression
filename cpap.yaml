@@ -171,6 +171,7 @@ fields:
   - key: UF1
     name: User Flag 1
     title: Brief Flow 1 (50% for 8s)
+    y_field: true
   - key: UF2
     name: User Flag 1+2
     title: Brief Flow 2 (50% for 6s)
@@ -202,6 +203,7 @@ fields:
     y_field: true
   - key: AvgLR # Average leak rate (L/min, CPAP)
     name: Average Leak Rate
+    y_field: true
     multi_x_field: true
     filter_key: leak_rate
     exclusion_code: L
@@ -211,6 +213,13 @@ fields:
   - key: Day # numeric date
     name: Date
     multi_x_field: true
+  - key: PS # Pressure Support/Relief (Pressure/IPAP - EPAP), excluded with E exclusion code by default with CPAP
+    column: EPR # EPR for CPAP, PS for bilevel
+    discrete: true
+    default: 0
+    x_field: true
+    multi_x_field: true
+    exclusion_code: E # no effect with bilevel
   - key: Pressure # Average Pressure/IPAP (required)
     column: Pressure # Pressure for CPAP, IPAP for bilevel
     discrete: true # Will be rounded to nearest pressure bucket for APAP
@@ -221,13 +230,6 @@ fields:
     discrete: true
     multi_x_field: true
     enabled: false # bilevel only
-  - key: PS # Pressure Support/Relief (Pressure/IPAP - EPAP), excluded with E exclusion code by default with CPAP
-    column: EPR # EPR for CPAP, PS for bilevel
-    discrete: true
-    default: 0
-    x_field: true
-    multi_x_field: true
-    exclusion_code: E # no effect with bilevel
   - key: Wt # Weekly rolling weight (for long-term regression)
     name: Weight
     multi_x_field: true

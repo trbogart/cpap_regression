@@ -47,6 +47,11 @@ class Field:
     create_unknown_fields: bool  # True to create a value field for each unmapped non-null code
 
     @property
+    def display_name(self) -> str:
+        """Column, with the name in parentheses if different. Use key instead for configuration errors."""
+        return self.column if self.name == self.column else f'{self.column} ({self.name})'
+
+    @property
     def active(self) -> bool:
         return self.enabled and (self.y_field or self.x_field or self.multi_x_field)
 
@@ -188,7 +193,7 @@ class Regression:
         # Pressure is always required, even if it isn't a configured field
         pressure_field = self._find_field('Pressure')
         self.pressure_column = pressure_field.column if pressure_field else 'Pressure'
-        self.pressure_name = pressure_field.name if pressure_field else 'Pressure'
+        self.pressure_name = pressure_field.display_name if pressure_field else 'Pressure'
 
         # multi x fields are redundant if at least this much of their variance is explained by better fitting fields
         redundancy_config = self.config.get('multi_x_redundancy') or {}
@@ -245,7 +250,7 @@ class Regression:
                 self.df[field.key], num_imputed = self._impute_last(self.df[field.key], field.duration,
                                                                              field.encoded)
                 if num_imputed:
-                    self._log(f"Imputed {self._rows_string(num_imputed)} missing '{field.column}' "
+                    self._log(f"Imputed {self._rows_string(num_imputed)} missing {field.display_name} "
                               f"with last known value")
 
         # defaults are applied after imputing (e.g. for missing values before the first known value)
@@ -301,7 +306,7 @@ class Regression:
 
         self.df['Pressure'] = pd.to_numeric(self.df['Pressure'], errors='coerce')
         filtered_df = self.df.dropna(subset=['Pressure'])
-        self._filter(filtered_df, f"with non-numeric '{self.pressure_column}'")
+        self._filter(filtered_df, f'with non-numeric {self.pressure_name}')
 
         # convert duration fields from H:MM to float hours (invalid durations become NaN and are validated below)
         for field in self.loaded_fields:
@@ -317,7 +322,7 @@ class Regression:
 
             if not field.optional and isna.any():
                 invalid_dates = list(self.df[isna]['Date'])
-                self._log_dates(invalid_dates, 'Invalid data in', f"in column '{field.column}'")
+                self._log_dates(invalid_dates, 'Invalid data in', f'for {field.display_name}')
                 invalid_data = True
         if invalid_data:
             self._error()
@@ -443,7 +448,7 @@ class Regression:
                 unmapped_codes = sorted(column[unmapped].unique())
                 if not base_field.create_unknown_fields:
                     self._log_dates(list(self.df[unmapped]['Date']), 'Unknown value in',
-                                    f"in column '{base_field.column}' ({', '.join(unmapped_codes)})")
+                                    f'for {base_field.display_name} ({', '.join(unmapped_codes)})')
                     self._error()
                 for code in unmapped_codes:
                     # noinspection PyProtectedMember
@@ -476,7 +481,7 @@ class Regression:
             value = 'missing'
         else:
             value = values[0] if isinstance(values[0], str) else f'{values[0]:g}'
-        self.single_values[field] = f'{self._field_string(field)} = {value}'
+        self.single_values[field] = f'{field.display_name} = {value}'
 
     def _disable_single_value_fields(self):
         """Log all fields used for statistics or filtering with only 1 value, and exclude them from statistics."""
@@ -546,15 +551,10 @@ class Regression:
             # ARD Regression to regularize multi_x_fields
             self._ard()
 
-    @staticmethod
-    def _field_string(field: Field, include_name: bool = False) -> str:
-        """Key, plus the name in parentheses if different and include_name is true."""
-        return field.key if not include_name or field.name == field.key else f'{field.key} ({field.name})'
-
     def _log_fields(self):
         """List the fields used for statistics."""
         for desc, fields in (('Y', self.y_fields), ('X', self.x_fields), ('Multi X', self.multi_x_fields)):
-            names = [self._field_string(field) for field in fields]
+            names = [field.display_name for field in fields]
             self._log(f'{desc} fields: {', '.join(sorted(names)) or 'None'}')
 
     def _pressure_counts(self):
@@ -800,7 +800,7 @@ class Regression:
                 count = outlier_columns.sum()
                 if count > 0:
                     filtered_dates = dates[outlier_columns]
-                    self._log(f'- {count} rows with outlier {y_field.key}: {', '.join(filtered_dates)}')
+                    self._log(f'- {count} rows with outlier {y_field.display_name}: {', '.join(filtered_dates)}')
 
         self.df = self.df[~outlier_rows]
 
@@ -957,8 +957,8 @@ class Regression:
             correlations = correlations[:num_correlations]
         self._print_correlation_summary(num_correlations=num_correlations, min_correlation=min_correlation)
         for field1, field2, correlation in correlations:
-            self._log(
-                f'- {' / '.join(sorted([field1.name, field2.name]))}: {self._get_correlation_string(correlation)}')
+            names = ' / '.join(sorted([field1.display_name, field2.display_name]))
+            self._log(f'- {names}: {self._get_correlation_string(correlation)}')
 
     def _linear_quadratic(self):
         num_correlations = self.config['correlation']['num_correlations']
@@ -985,7 +985,7 @@ class Regression:
                     fields_and_correlations = fields_and_correlations[:num_correlations]
                 for field, correlation in fields_and_correlations:
                     if not min_correlation or abs(correlation) >= min_correlation:
-                        self._log(f'- {field.name}: {self._get_correlation_string(correlation)}')
+                        self._log(f'- {field.display_name}: {self._get_correlation_string(correlation)}')
 
             if self.config['r2']['linear']['display']:
                 r2_scores = [(y_field, r2_linear) for y_field, (_, r2_linear, _) in field_corr_and_r2_scores]
@@ -1005,7 +1005,7 @@ class Regression:
         else:
             s.append('Correlations')
         if field:
-            s.append(f'for {field.name}')
+            s.append(f'for {field.display_name}')
         else:
             s.append('between all enabled fields')  # for all_correlations
         if min_correlation:
@@ -1026,7 +1026,7 @@ class Regression:
         s.append(f'R² scores')
         if min_score:
             s.append(f'≥ {min_score}')
-            s.append(f'for {field.name}')
+            s.append(f'for {field.display_name}')
 
         self._log(f'\n{' '.join(s)}')
         self._print_field_weights(r2_scores, max_count=num_scores, min_weight=min_score, sort_by_magnitude=False,
@@ -1053,7 +1053,7 @@ class Regression:
 
         if len(fields_and_weights) > 0:
             for field, weight in fields_and_weights:
-                self._log(f'{prefix}{field.name}: {weight:.3f}')
+                self._log(f'{prefix}{field.display_name}: {weight:.3f}')
         elif print_none:
             self._log(f'{prefix}None')
 
@@ -1094,13 +1094,14 @@ class Regression:
         # a degree d fit needs at least d + 1 distinct x values; correlation also needs non-constant y
         num_unique_x = x.nunique()
         if num_unique_x < 2 or y.nunique() < 2:
-            self._log(f'\nSkip {y_field.name} vs. {x_field.name}: insufficient data '
-                      f'(N={len(xy)}, {num_unique_x} distinct {x_field.name}{missing_str})')
+            self._log(f'\nSkip {y_field.display_name} vs. {x_field.display_name}: insufficient data '
+                      f'(N={len(xy)}, {num_unique_x} distinct {x_field.display_name}{missing_str})')
             return None
 
         poly1 = self._poly_fit(x, y, 1)
         if poly1 is None:
-            self._log(f'\nSkip {y_field.name} vs. {x_field.name}: poorly conditioned linear fit (N={len(xy)})')
+            self._log(f'\nSkip {y_field.display_name} vs. {x_field.display_name}: '
+                      f'poorly conditioned linear fit (N={len(xy)})')
             return None
 
         r = np.corrcoef(x, y)[0, 1]
@@ -1125,8 +1126,8 @@ class Regression:
                         metrics.append(f'{quadratic_r2_prefix}quadratic R² = {r2_quadratic:.3f}')
                     title_lines.append('\n'.join(metrics))
 
-                    plt.xlabel(f'{x_field.name}')
-                    plt.ylabel(y_field.name)
+                    plt.xlabel(x_field.display_name)
+                    plt.ylabel(y_field.display_name)
                     plt.title('\n'.join(title_lines))
                     plt.tight_layout()
                     if plot_config['save']:
@@ -1172,7 +1173,7 @@ class Regression:
         data = self.df[list(dict.fromkeys(x_keys + [y_field.key]))].dropna()
         if len(data) < 3:
             n_missing = len(self.df) - len(data)
-            self._log(f'- {y_field.name}: skipped, insufficient data (N={len(data)}, {n_missing} missing)')
+            self._log(f'- {y_field.display_name}: skipped, insufficient data (N={len(data)}, {n_missing} missing)')
             return None
 
         x_keys = self._select_multi_x_keys(data, y_field.key)
@@ -1262,11 +1263,11 @@ class Regression:
                          if (abs(weight) >= min_weight if min_weight else weight != 0)]
         if field_weights:
             notes = [f'N={len(x)}'] if len(x) != len(self.df) else []
-            dropped = [x_field.name for x_field in self.multi_x_fields if x_field.key not in weights_by_key]
+            dropped = [x_field.display_name for x_field in self.multi_x_fields if x_field.key not in weights_by_key]
             if dropped:
                 notes.append(f'dropped {', '.join(dropped)}')
             notes_str = f' ({', '.join(notes)})' if notes else ''
-            self._log(f'- {field.name}{notes_str}:')
+            self._log(f'- {field.display_name}{notes_str}:')
             self._print_field_weights(field_weights, prefix=' -- ')
 
     def _plot_filename(self, y_field: Field, x_field: Field, tags: list[str] | None = None):

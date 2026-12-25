@@ -104,6 +104,12 @@ class TestField(unittest.TestCase):
         self.assertTrue(field.active)
         self.assertTrue(field.multi_y_field)
 
+    def test_display_name(self):
+        for config, expected in (({}, 'PS'), ({'column': 'EPR'}, 'EPR'), ({'name': 'Support'}, 'PS (Support)'),
+                                 ({'column': 'EPR', 'name': 'Support'}, 'EPR (Support)')):
+            with self.subTest(config=config):
+                self.assertEqual(Field.from_config({'key': 'PS', **config}).display_name, expected)
+
     def test_impute(self):
         self.assertIsNone(Field.from_config({'key': 'Wt'}).impute)
         self.assertEqual(Field.from_config({'key': 'Wt', 'impute': 'last'}).impute, 'last')
@@ -290,7 +296,7 @@ class TestEncodedFields(RegressionTestCase):
 
     def test_missing_value_invalid_unless_optional(self):
         rows = make_rows(3, Mask=['A', '', 'B'])
-        self.assertBuildFails("in column 'Mask'", rows=rows, fields=self.fields, filters={'mask': 'A'})
+        self.assertBuildFails("1 row (33.3%) for Mask:", rows=rows, fields=self.fields, filters={'mask': 'A'})
 
     def test_default_and_impute(self):
         rows = make_rows(4, Mask=['', 'A', '', 'B'])
@@ -355,7 +361,7 @@ class TestValueFields(RegressionTestCase):
     def test_unknown_value(self):
         with self.assertRaises(SystemExit):
             self.build_field('Mask', encoded_values=[{'value': 'A'}, {'value': 'B'}])
-        self.assertIn("Unknown value in 1 row (20.0%) in column 'Mask' (C*): 2026-01-04", self.output)
+        self.assertIn("Unknown value in 1 row (20.0%) for Mask (C*): 2026-01-04", self.output)
 
     def test_unknown_value_ignored_if_filtered(self):
         regression = self.build_field('Mask', encoded_values=[{'value': 'A'}, {'value': 'B'}],
@@ -439,7 +445,7 @@ class TestSingleValueFields(RegressionTestCase):
             {'key': 'Mask', 'encoded_values': [{'value': 'A'}, {'value': 'B'}, {'value': 'C'}]},
         ]
         regression = self.build(rows=rows, fields=fields, filters={'max_avglr': 1, 'min_usage': 6})
-        self.assertIn('Excluded fields with only 1 value: AvgLR = 0.5, Mask C = 0, PC = missing, Usage = 7.5\n',
+        self.assertIn('Excluded fields with only 1 value: AvgLR (Leak) = 0.5, Mask C = 0, PC = missing, Usage = 7.5\n',
                       self.output)
         self.assertEqual(self.output.count('only 1 value'), 1)
         self.assertEqual([field.key for field in regression.enabled_fields], ['CAI', 'Pressure', 'Mask A', 'Mask B'])
@@ -469,8 +475,8 @@ class TestLogFields(RegressionTestCase):
         fields = [{'key': 'CAI', 'y_field': True}, {'key': 'PC', 'name': 'Pulse', 'y_field': True},
                   {'key': 'Pressure', 'x_field': True}, {'key': 'AvgLR', 'name': 'Leak', 'multi_x_field': True},
                   {'key': 'Usage', 'duration': True}]
-        self.assertEqual(self.log_fields(fields), ['Y fields: CAI, PC', 'X fields: Pressure',
-                                                   'Multi X fields: AvgLR'])
+        self.assertEqual(self.log_fields(fields), ['Y fields: CAI, PC (Pulse)', 'X fields: Pressure',
+                                                   'Multi X fields: AvgLR (Leak)'])
 
     def test_no_fields(self):
         self.assertEqual(self.log_fields([{'key': 'CAI', 'y_field': True}])[1:],
@@ -581,7 +587,7 @@ class TestFilterValidation(RegressionTestCase):
 
     def test_invalid_duration_in_filter_field(self):
         rows = make_rows(3, Usage=['7:00', '--', '8:00'])
-        self.assertBuildFails("in column 'Usage'", rows=rows, filters={'min_usage': 1})
+        self.assertBuildFails("Invalid data in 1 row (33.3%) for Usage:", rows=rows, filters={'min_usage': 1})
 
     def test_invalid_data_in_excluded_row_is_ignored(self):
         rows = make_rows(3, Excl=['', 'D', ''], AvgLR=[1.0, '--', 2.0], Usage=['7:00', '--', '8:00'])
@@ -733,7 +739,7 @@ class TestImputeField(RegressionTestCase):
     def test_missing_values_imputed(self):
         regression = self.build_wt([210.0, '', '', 208.0, ''])
         self.assertEqual(list(regression.df['Wt']), [210.0, 210.0, 210.0, 208.0, 208.0])
-        self.assertIn("Imputed 3 rows missing 'Wt' with last known value", self.output)
+        self.assertIn("Imputed 3 rows missing Wt with last known value", self.output)
 
     def test_imputed_in_date_order(self):
         rows = make_rows(3)
@@ -755,7 +761,7 @@ class TestImputeField(RegressionTestCase):
         with self.assertRaises(SystemExit):
             self.build_wt(['', 210.0, ''])
         self.assertIn("Invalid data in 1 row", self.output)
-        self.assertIn("in column 'Wt'", self.output)
+        self.assertIn('for Wt:', self.output)
 
     def test_leading_missing_uses_default(self):
         fields = BASE_FIELDS + [{'key': 'Wt', 'multi_x_field': True, 'impute': 'last', 'default': 200.0}]
