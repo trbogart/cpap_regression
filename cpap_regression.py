@@ -365,6 +365,8 @@ class Regression:
         # replace encoded fields with value fields, after filtering so only remaining values are used
         self._create_value_fields(value_field_keys)
 
+        self._log()
+        self._log_unused_fields()
         self._disable_single_value_fields()
 
         # only applied filters (ignored if Pressure is disabled)
@@ -483,6 +485,25 @@ class Regression:
             value = values[0] if isinstance(values[0], str) else f'{values[0]:g}'
         self.single_values[field] = f'{field.display_name} = {value}'
 
+    def _log_unused_fields(self):
+        """Log disabled fields, and enabled fields that aren't used for statistics or filtering."""
+        disabled = []
+        unused = []
+        for field in self.all_fields:
+            if not field.enabled:
+                disabled.append(field)
+                continue
+            if not field.active and not field.has_value_fields and field not in self.filter_fields:
+                unused.append(field)
+            for _, value_field in field.value_fields:
+                if not value_field.enabled:
+                    disabled.append(value_field)
+                elif not value_field.active:
+                    unused.append(value_field)
+        for desc, fields in (('Disabled', disabled), ('Unused', unused)):
+            if fields:
+                self._log(f'{desc} fields: {', '.join(sorted(field.display_name for field in fields))}')
+
     def _disable_single_value_fields(self):
         """Log all fields used for statistics or filtering with only 1 value, and exclude them from statistics."""
         for field in dict.fromkeys(self.enabled_fields + self.filter_fields):
@@ -490,7 +511,7 @@ class Regression:
             if not field.has_value_fields and self.df[field.key].nunique() < 2:
                 self._add_single_value(field, self.df[field.key])
         if self.single_values:
-            self._log(f'\nExcluded fields with only 1 value: {', '.join(sorted(self.single_values.values()))}')
+            self._log(f'Fields with only 1 value: {', '.join(sorted(self.single_values.values()))}')
             self._set_enabled_fields([field for field in self.enabled_fields if field not in self.single_values])
 
     def _filter(self, filtered_df: DataFrame, desc: str):

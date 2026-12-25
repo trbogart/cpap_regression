@@ -392,7 +392,7 @@ class TestValueFields(RegressionTestCase):
                                                               {'value': '*', 'key': 'Other'}],
                                       filters={'mask': 'A'})
         self.assertEqual(self.x_keys(regression), [])
-        self.assertIn("\nExcluded fields with only 1 value: Mask = A", self.output)
+        self.assertIn("\nFields with only 1 value: Mask = A", self.output)
 
     def test_plot_inherited(self):
         regression = self.build_field('Mask', plot=True, encoded_values=[{'value': 'A'},
@@ -445,7 +445,7 @@ class TestSingleValueFields(RegressionTestCase):
             {'key': 'Mask', 'encoded_values': [{'value': 'A'}, {'value': 'B'}, {'value': 'C'}]},
         ]
         regression = self.build(rows=rows, fields=fields, filters={'max_avglr': 1, 'min_usage': 6})
-        self.assertIn('Excluded fields with only 1 value: AvgLR (Leak) = 0.5, Mask C = 0, PC = missing, Usage = 7.5\n',
+        self.assertIn('Fields with only 1 value: AvgLR (Leak) = 0.5, Mask C = 0, PC = missing, Usage = 7.5\n',
                       self.output)
         self.assertEqual(self.output.count('only 1 value'), 1)
         self.assertEqual([field.key for field in regression.enabled_fields], ['CAI', 'Pressure', 'Mask A', 'Mask B'])
@@ -456,11 +456,36 @@ class TestSingleValueFields(RegressionTestCase):
         self.build(rows=rows, fields=fields, filters={'mask': '*'})
         self.assertNotIn('only 1 value', self.output)
         self.build(rows=rows, fields=fields, filters={'mask': 'B'})
-        self.assertLess(self.output.index("for 'mask' (B)"), self.output.index('Excluded fields with only 1 value: Mask = B'))
+        self.assertLess(self.output.index("for 'mask' (B)"), self.output.index('Fields with only 1 value: Mask = B'))
 
     def test_unused_field_not_logged(self):
         self.build()  # PS only has 1 value, but isn't used
         self.assertNotIn('only 1 value', self.output)
+
+
+class TestLogUnusedFields(RegressionTestCase):
+    fields = BASE_FIELDS[:2] + [
+        {'key': 'AvgLR', 'name': 'Leak'},
+        {'key': 'Usage', 'duration': True},
+        {'key': 'PS', 'column': 'EPR', 'x_field': True, 'enabled': False},
+        {'key': 'Mask', 'encoded_values': [{'value': 'A'}, {'value': 'B', 'x_field': False},
+                                           {'value': '*', 'key': 'Other', 'enabled': False}]},
+        {'key': 'ND', 'enabled': False, 'encoded_values': [{'value': 'IB', 'enabled': False}]},
+    ]
+    rows = make_rows(3, Mask=['A', 'B', 'C'])
+
+    def test_disabled_and_unused(self):
+        self.build(rows=self.rows, fields=self.fields)
+        self.assertIn('\n\nDisabled fields: EPR, ND, Other\nUnused fields: AvgLR (Leak), Mask B, Usage\n', self.output)
+
+    def test_filter_field_is_used(self):
+        self.build(rows=self.rows, fields=self.fields, filters={'min_usage': 1, 'max_avglr': None})
+        self.assertIn('Unused fields: AvgLR (Leak), Mask B\n', self.output)
+
+    def test_not_logged_if_none(self):
+        self.build(fields=BASE_FIELDS[:2])
+        self.assertNotIn('Disabled fields', self.output)
+        self.assertNotIn('Unused fields', self.output)
 
 
 class TestLogFields(RegressionTestCase):

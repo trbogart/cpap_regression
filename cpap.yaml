@@ -283,7 +283,6 @@ fields:
         key: AirFit N30i
       - value: '*'
         key: Other Mask
-        enabled: false
   - key: MS
     name: Mask Setting
     encoded_values: # unknown value is an error
