@@ -30,6 +30,7 @@ class Field:
     column: str  # CSV column (renamed to key when loaded)
     name: str
     title: str
+    display_name: str  # used for all output except plot titles (use key instead for configuration errors)
     plot: bool
     y_field: bool
     x_field: bool
@@ -47,11 +48,6 @@ class Field:
     create_unknown_fields: bool  # True to create a value field for each unmapped non-null code
 
     @property
-    def display_name(self) -> str:
-        """Column, with the name in parentheses if different. Use key instead for configuration errors."""
-        return self.column if self.name == self.column else f'{self.column} ({self.name})'
-
-    @property
     def active(self) -> bool:
         return self.enabled and (self.y_field or self.x_field or self.multi_x_field)
 
@@ -65,6 +61,8 @@ class Field:
         column = field_config.get('column') or key
         name = field_config['name'] if 'name' in field_config else column
         title = field_config['title'] if 'title' in field_config else name
+        # defaults to name, with the column in parentheses if different
+        display_name = field_config.get('display_name') or (name if name == column else f'{name} ({column})')
         plot = field_config['plot'] if 'plot' in field_config else True
         y_field = field_config['y_field'] if 'y_field' in field_config else False
         x_field = field_config['x_field'] if 'x_field' in field_config else False
@@ -98,17 +96,19 @@ class Field:
         value_fields = ()
         if 'encoded_values' in field_config:
             value_fields = cls._parse_values(key, name, plot, optional, default, create_unknown_fields,
-                                             field_config['encoded_values'])
-        return cls(key, column, name, title, plot, y_field, x_field, multi_x_field, discrete, enabled, optional,
-                   default, filter_key, exclusion_code, duration, impute, encoded, value_fields,
+                                             field_config['encoded_values'], field_config.get('display_name'))
+        return cls(key, column, name, title, display_name, plot, y_field, x_field, multi_x_field, discrete, enabled,
+                   optional, default, filter_key, exclusion_code, duration, impute, encoded, value_fields,
                    create_unknown_fields)
 
-    value_options = {'value', 'key', 'name', 'title', 'plot', 'x_field', 'multi_x_field', 'discrete', 'enabled'}
+    value_options = {'value', 'key', 'name', 'title', 'display_name', 'plot', 'x_field', 'multi_x_field', 'discrete',
+                     'enabled'}
 
     @classmethod
     def _parse_values(cls, base_key: str, base_name: str, base_plot: bool, optional: bool, default: str | None,
                       create_unknown_fields: bool,
-                      values_config: list[dict]) -> tuple[tuple[tuple[str | None, ...], Field], ...]:
+                      values_config: list[dict],
+                      base_display_name: str | None) -> tuple[tuple[tuple[str | None, ...], Field], ...]:
         def error(message: str):
             raise ValueError(f"Field '{base_key}': {message}")
 
@@ -139,7 +139,7 @@ class Field:
                 error("'value' may not be an empty list")
             if value_config.get('key') is None and (isinstance(value, list) or codes[0] in (None, WILDCARD)):
                 error(f"'key' is required if 'value' is ~, '{WILDCARD}', or a list: {value_config}")
-            value_field = cls._value_field(base_key, base_name, base_plot, codes[0], value_config)
+            value_field = cls._value_field(base_key, base_name, base_plot, codes[0], value_config, base_display_name)
             value_fields.append((tuple(codes), value_field))
 
         if None in all_codes and default is not None:
@@ -152,17 +152,22 @@ class Field:
 
     @classmethod
     def _value_field(cls, base_key: str, base_name: str, base_plot: bool, code: str | None,
-                     value_config: dict) -> Field:
+                     value_config: dict, base_display_name: str | None = None) -> Field:
         """Create a 0/1 field for an encoded field. The code is only used if key isn't set."""
         key = value_config.get('key')
+        display_name = None
         if key is None:
             key = f'{base_key} {code}'
             name = f'{base_name} {code}'
         else:
             key = str(key)
-            name = base_name if key == base_key else key  # may reuse the base field's key
-        return cls.from_config({'name': name, 'plot': base_plot, 'x_field': True, 'discrete': True,
-                                **value_config, 'key': key})
+            name = key
+            if key == base_key:  # may reuse the base field's key
+                name = base_name
+                # a different name replaces the base field's display name
+                display_name = None if 'name' in value_config else base_display_name
+        return cls.from_config({'name': name, 'display_name': display_name, 'plot': base_plot, 'x_field': True,
+                                'discrete': True, **value_config, 'key': key})
 
     @property
     def has_value_fields(self) -> bool:

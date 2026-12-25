@@ -104,9 +104,19 @@ class TestField(unittest.TestCase):
         self.assertTrue(field.active)
         self.assertTrue(field.multi_y_field)
 
+    def test_value_display_name(self):
+        for value_config, expected in (({}, 'Dilator'), ({'name': 'Any'}, 'Any (ND)'), ({'key': 'Other'}, 'Other'),
+                                       ({'display_name': 'Any Dilator'}, 'Any Dilator')):
+            with self.subTest(value_config):
+                field = Field.from_config({'key': 'ND', 'name': 'Nasal Dilator', 'display_name': 'Dilator',
+                                           'encoded_values': [{'value': '*', 'key': 'ND', **value_config}]})
+                self.assertEqual(field.value_fields[0][1].display_name, expected)
+
     def test_display_name(self):
-        for config, expected in (({}, 'PS'), ({'column': 'EPR'}, 'EPR'), ({'name': 'Support'}, 'PS (Support)'),
-                                 ({'column': 'EPR', 'name': 'Support'}, 'EPR (Support)')):
+        for config, expected in (({}, 'PS'), ({'column': 'EPR'}, 'EPR'), ({'name': 'Support'}, 'Support (PS)'),
+                                 ({'column': 'EPR', 'name': 'Support'}, 'Support (EPR)'),
+                                 ({'name': 'Support', 'display_name': None}, 'Support (PS)'),
+                                 ({'name': 'Support', 'display_name': 'Pressure Support'}, 'Pressure Support')):
             with self.subTest(config=config):
                 self.assertEqual(Field.from_config({'key': 'PS', **config}).display_name, expected)
 
@@ -445,7 +455,7 @@ class TestSingleValueFields(RegressionTestCase):
             {'key': 'Mask', 'encoded_values': [{'value': 'A'}, {'value': 'B'}, {'value': 'C'}]},
         ]
         regression = self.build(rows=rows, fields=fields, filters={'max_avglr': 1, 'min_usage': 6})
-        self.assertIn('Fields with only 1 value: AvgLR (Leak) = 0.5, Mask C = 0, PC = missing, Usage = 7.5\n',
+        self.assertIn('Fields with only 1 value: Leak (AvgLR) = 0.5, Mask C = 0, PC = missing, Usage = 7.5\n',
                       self.output)
         self.assertEqual(self.output.count('only 1 value'), 1)
         self.assertEqual([field.key for field in regression.enabled_fields], ['CAI', 'Pressure', 'Mask A', 'Mask B'])
@@ -476,11 +486,11 @@ class TestLogUnusedFields(RegressionTestCase):
 
     def test_disabled_and_unused(self):
         self.build(rows=self.rows, fields=self.fields)
-        self.assertIn('\n\nDisabled fields: EPR, ND, Other\nUnused fields: AvgLR (Leak), Mask B, Usage\n', self.output)
+        self.assertIn('\n\nDisabled fields: EPR, ND, Other\nUnused fields: Leak (AvgLR), Mask B, Usage\n', self.output)
 
     def test_filter_field_is_used(self):
         self.build(rows=self.rows, fields=self.fields, filters={'min_usage': 1, 'max_avglr': None})
-        self.assertIn('Unused fields: AvgLR (Leak), Mask B\n', self.output)
+        self.assertIn('Unused fields: Leak (AvgLR), Mask B\n', self.output)
 
     def test_not_logged_if_none(self):
         self.build(fields=BASE_FIELDS[:2])
@@ -500,8 +510,8 @@ class TestLogFields(RegressionTestCase):
         fields = [{'key': 'CAI', 'y_field': True}, {'key': 'PC', 'name': 'Pulse', 'y_field': True},
                   {'key': 'Pressure', 'x_field': True}, {'key': 'AvgLR', 'name': 'Leak', 'multi_x_field': True},
                   {'key': 'Usage', 'duration': True}]
-        self.assertEqual(self.log_fields(fields), ['Y fields: CAI, PC (Pulse)', 'X fields: Pressure',
-                                                   'Multi X fields: AvgLR (Leak)'])
+        self.assertEqual(self.log_fields(fields), ['Y fields: CAI, Pulse (PC)', 'X fields: Pressure',
+                                                   'Multi X fields: Leak (AvgLR)'])
 
     def test_no_fields(self):
         self.assertEqual(self.log_fields([{'key': 'CAI', 'y_field': True}])[1:],
