@@ -90,8 +90,10 @@ ard:
 # fields
 # - key: unique key for the field, also the CSV column unless column is set
 # - column: optional CSV column (defaults to key)
-# - name: optional display name (defaults to column)
+# - name: optional descriptive name (defaults to column)
 # - title: optional title for plotting (defaults to name)
+# - display_name: optional name used for logs and plot axes (defaults to name, followed by column in parentheses if
+#     different)
 # - plot: false to disable linear/quadratic plotting (must be true for both fields and globally enabled)
 # - y_field: true if used as a y field (will also be used for regularization unless multi_x_field is true)
 # - x_field: true if used as an x field for correlation and linear regression
@@ -113,7 +115,9 @@ ard:
 #       Values that aren't listed are an error, unless '*' or create_fields_for_unknown_encoded_values is used.
 #   - key: unique key, may be the same as the field key. Required if value is ~, '*', or a list, otherwise defaults
 #       to the field key and value, e.g. Mask BE.
-#   - name: optional display name (defaults to key, or the field name if key is the same as the field key)
+#   - name: optional descriptive name (defaults to key, or the field name if key is the same as the field key)
+#   - display_name: same as for fields (defaults to the field display_name if key is the same as the field key and name
+#       isn't set)
 #   - x_field, discrete: true by default
 #   - multi_x_field: false by default.
 #   - plot: defaults to plot for the field
@@ -162,9 +166,6 @@ fields:
   - key: AvgFL # Average flow limitation (0-1, CPAP)
     name: Average Flow Limitation
     y_field: true
-  - key: 95%FL # 95%ile Flow Limitation (0-1, CPAP)
-    name: 95% Flow Limitation
-    y_field: false
   - key: AmpCV
     name: Amplitude CV
     y_field: true
@@ -222,8 +223,8 @@ fields:
   - key: Usage # Usage (H:MM in CSV, converted to hours)
     duration: true
     exclusion_code: U
-  - key: Day # numeric date
-    name: Date
+  - key: Day # numeric date (corresponds to Date column, but in numeric format)
+    column: Date
     multi_x_field: true
   - key: PS # Pressure Support/Relief (Pressure/IPAP - EPAP), excluded with E exclusion code by default with CPAP
     column: EPR # EPR for CPAP, PS for bilevel
