@@ -1325,7 +1325,7 @@ class Regression:
             s = 'weak'
         else:
             s = 'very weak'
-        return f'{r:.2f} ({s})'
+        return f'{r:.3f} ({s})'
 
 
 if __name__ == '__main__':
