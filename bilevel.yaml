@@ -180,9 +180,6 @@ fields:
   - key: SB
     name: Steady Breathing %
     y_field: true
-  - key: IDC # Inspiratory Duty Cycle (Ti/Ttot)
-    name: Inspiratory Duty Cycle
-    y_field: true
   - key: MV995
     name: Minute Ventilation 99.5%
     y_field: true
