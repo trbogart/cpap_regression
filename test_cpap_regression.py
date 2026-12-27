@@ -750,7 +750,7 @@ class TestColumns(RegressionTestCase):
                                 filters={'min_pressure': 11.1, 'ps': '*'})
         self.assertEqual(list(regression.df['Pressure']), [11.2, 11.4])
         self.assertEqual(list(regression.df['PS']), [4, 5])
-        self.assertEqual(list(regression.df['EPAP']), [7.5, 8.5])
+        self.assertEqual(list(regression.df['EPAP']), [7.6, 8.6])  # nearest valid pressures
         self.assertEqual(regression.pressure_name, 'IPAP')
 
     def test_all_pressures_bucketed_after_filtering(self):
