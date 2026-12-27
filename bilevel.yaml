@@ -64,7 +64,7 @@ r2:
     display: false # true to display a list of linear R² scores (will still be shown on plots if false)
     adjusted: false # true to use adjusted R² score for linear
   quadratic:
-    display: true # true to display a list of quadratic R² scores (will still be shown on plots if false)
+    display: false # true to display a list of quadratic R² scores (will still be shown on plots if false)
     adjusted: true # true to use adjusted R² score for quadratic
   num_scores:  # optional number of R² scores to display for field in x_fields (null to display all)
   min_score: 0.5 # optional minimum R² score to display (default 0)
@@ -249,13 +249,13 @@ fields:
     multi_x_field: true
     default: 0
     discrete: true
-    enabled: false
+    enabled: true
   - key: NS
     name: Night Shift
     discrete: true
     multi_x_field: true
     default: 0
-    enabled: false
+    enabled: true
   - key: Cy
     name: Cycle
     discrete: true
