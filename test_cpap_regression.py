@@ -753,6 +753,25 @@ class TestColumns(RegressionTestCase):
         self.assertEqual(list(regression.df['EPAP']), [7.5, 8.5])
         self.assertEqual(regression.pressure_name, 'IPAP')
 
+    def test_all_pressures_bucketed_after_filtering(self):
+        rows = self.bilevel_rows()[:3]
+        for row, ipap, epap, ps in zip(rows, (10.0, 11.3, 12.1), (6.4, 7.3, 7.7), (3.6, 4.0, 4.4)):
+            row.update(IPAP=ipap, EPAP=epap, PS=ps)
+        # 3.6 would be 4.0 if converted before filtering
+        regression = self.build(rows=rows, fields=self.bilevel_fields, filters={'min_ps': 3.8},
+                                pressure_buckets={'size': 1, 'offset': 0.5})
+        self.assertEqual(list(regression.df['Pressure']), [11.5, 12.5])
+        self.assertEqual(list(regression.df['EPAP']), [7.5, 7.5])
+        self.assertEqual(list(regression.df['PS']), [4.0, 4.0])  # offset not applied to PS
+
+    def test_zero_and_missing_pressures_bucketed(self):
+        fields = [{'key': 'CAI', 'y_field': True}, {'key': 'PS', 'column': 'EPR', 'default': 0, 'x_field': True},
+                  {'key': 'EPAP', 'x_field': True, 'optional': True}]
+        rows = make_rows(3, EPR=['', 1.1, 2], EPAP=[6.1, '', 7.0])
+        regression = self.build(rows=rows, fields=fields, pressure_buckets={'offset': 0.1})
+        self.assertEqual(list(regression.df['PS']), [0, 1.2, 2])
+        self.assertEqual(list(regression.df['EPAP'].dropna()), [6.1, 7.1])
+
     def test_pressure_column_without_pressure_field(self):
         regression = self.build(fields=[{'key': 'CAI', 'y_field': True}])
         self.assertEqual(len(regression.df['Pressure']), 6)
@@ -812,6 +831,40 @@ class TestImputeField(RegressionTestCase):
         fields = BASE_FIELDS + [{'key': 'Wt', 'multi_x_field': True, 'impute': 'last', 'enabled': False}]
         regression = self.build_wt([210.0, ''], fields=fields)
         self.assertNotIn('Wt', regression.df)
+
+
+class TestBlankUsage(RegressionTestCase):
+    def test_ignored_before_date_range(self):
+        # blank first and last rows, including whitespace and otherwise invalid data
+        rows = make_rows(5, Usage=['', '7:00', '7:30', '8:00', ' '], CAI=['', 1, 2, 3, ''])
+        for filters in ({}, {'min_usage': 6}):  # Usage field not loaded / loaded
+            with self.subTest(filters=filters):
+                regression = self.build(rows=rows, filters=filters)
+                self.assertEqual(self.dates(regression), ['2026-01-02', '2026-01-03', '2026-01-04'])
+                self.assertEqual(list(regression.df['Day']), [0, 1, 2])
+                self.assertEqual(regression.num_days, 3)
+                self.assertEqual('Usage' in regression.df, bool(filters))
+                self.assertIn('Ignored 2 rows with blank Usage', self.output)
+                self.assertIn('N=3 between 2026-01-02 and 2026-01-04 (3 days)', self.output)
+
+    def test_max_days_counts_from_last_usage(self):
+        rows = make_rows(5, Usage=['7:00', '7:00', '7:00', '', ''])
+        regression = self.build(rows=rows, filters={'max_days': 2})
+        self.assertEqual(self.dates(regression), ['2026-01-02', '2026-01-03'])
+
+    def test_not_used_for_impute(self):
+        fields = BASE_FIELDS + [{'key': 'Wt', 'multi_x_field': True, 'impute': 'last'}]
+        rows = make_rows(3, Usage=['7:00', '', '7:00'], Wt=[210.0, 100.0, ''])
+        self.assertEqual(list(self.build(rows=rows, fields=fields).df['Wt']), [210.0, 210.0])
+
+    def test_without_usage_field(self):
+        fields = [{'key': 'CAI', 'y_field': True}]
+        regression = self.build(rows=make_rows(3, Usage=['7:00', '7:00', '']), fields=fields)
+        self.assertEqual(len(regression.df), 2)
+
+    def test_all_blank(self):
+        with self.assertRaises(SystemExit):
+            self.build(rows=make_rows(3, Usage=[''] * 3))
 
 
 class TestRepoConfig(unittest.TestCase):

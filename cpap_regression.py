@@ -231,6 +231,12 @@ class Regression:
             else:
                 add_column(field)
 
+        # Usage is always required (to ignore rows without it), even if it isn't otherwise loaded
+        usage_field = self._find_field('Usage')
+        usage_column = usage_field.column if usage_field else 'Usage'
+        usage_loaded = usage_column in columns
+        usage_key = columns.setdefault(usage_column, 'Usage')
+
         data_file = self.config['data_file']
         self._log(f'Reading data file {data_file}')
 
@@ -239,6 +245,17 @@ class Regression:
         self.df = pd.read_csv(data_file, usecols=list(columns),
                               dtype={field.column: 'string' for field in string_fields}).rename(columns=columns)
         self._check_no_data()
+
+        # ignore rows with blank usage (e.g. prefilled future settings) before calculating dates or imputing
+        has_usage = self.df[usage_key].astype('string').str.strip().fillna('') != ''
+        num_ignored = int((~has_usage).sum())
+        if num_ignored:
+            self.df = self.df[has_usage].copy()
+            self._log(f'Ignored {self._rows_string(num_ignored)} with blank {usage_column}')
+            self._check_no_data()
+        if not usage_loaded:
+            self.df = self.df.drop(columns=usage_key)
+
         for field in string_fields:
             # blank values are missing
             self.df[field.key] = self.df[field.key].str.strip().replace('', pd.NA)
@@ -339,6 +356,7 @@ class Regression:
         # Pressure from the CSV is the (true) average pressure. Valid pressures are pressure_buckets offset plus an
         # integer multiple of size. Filtering uses true values; afterward pressures are converted to the nearest
         # valid pressure, and min_pressure, max_pressure, last_pressure, etc. are all valid pressures.
+        # EPAP and PS/EPR are also converted after filtering (see _convert_pressures).
         buckets_config = self.config.get('pressure_buckets') or {}
         self.pressure_offset: float = buckets_config.get('offset') or 0.0
         self.pressure_size: float = buckets_config.get('size') or 0.2
@@ -359,7 +377,7 @@ class Regression:
             self._apply_filter(field, config_key, kind, value)
 
         # convert to valid pressures after filtering
-        self.df['Pressure'] = self._to_valid_pressure(self.df['Pressure'])
+        self._convert_pressures()
 
         # strip outliers (if enabled)
         self._outliers()
@@ -728,14 +746,27 @@ class Regression:
                 else:
                     self._log(f'\nLeave {self.pressure_name} at {next_str} for {tomorrow}')
 
-    def _to_valid_pressure(self, pressure):
+    def _convert_pressures(self):
+        """
+        Convert Pressure/IPAP, EPAP, and PS/EPR to the nearest valid pressures. PS/EPR is a difference between
+        pressures, so the offset cancels out and only size applies (e.g. 0 is always valid).
+        """
+        self.df['Pressure'] = self._to_valid_pressure(self.df['Pressure'])
+        for key, offset in (('EPAP', self.pressure_offset), ('PS', 0.0)):
+            field = self._find_field(key)
+            if field in self.loaded_fields and not field.encoded:
+                self.df[key] = self._to_valid_pressure(self.df[key], offset)
+
+    def _to_valid_pressure(self, pressure, offset: float | None = None):
         """
         Convert a pressure (scalar or Series) to the nearest valid pressure (offset plus an integer multiple of
-        size). Ties round up; the small epsilon keeps float error (e.g. 7.3 / 0.2 = 36.4999...) from deciding ties.
+        size). Uses the configured offset by default. Ties round up; the small epsilon keeps float error (e.g. 7.3 / 0.2 = 36.4999...) from deciding ties.
         The result is rounded so equal buckets compare equal.
         """
-        steps = np.floor((pressure - self.pressure_offset) / self.pressure_size + 0.5 + 1e-9)
-        valid = np.round(self.pressure_offset + steps * self.pressure_size, 6)
+        if offset is None:
+            offset = self.pressure_offset
+        steps = np.floor((pressure - offset) / self.pressure_size + 0.5 + 1e-9)
+        valid = np.round(offset + steps * self.pressure_size, 6)
         return valid if isinstance(valid, pd.Series) else float(valid)
 
     def _pressure_string(self, pressure: float) -> str:
