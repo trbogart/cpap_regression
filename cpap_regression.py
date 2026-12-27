@@ -1,4 +1,5 @@
 import argparse
+import math
 import random
 import re
 import sys
@@ -39,7 +40,7 @@ class Field:
     enabled: bool
     optional: bool
     default: float | str | None
-    filter_key: str  # used for filter config: min_[filter_key], max_[filter_key], and [filter_key]
+    filter_key: str  # key used for filter config
     exclusion_code: str | None  # Excl code ignored when the field is used by a filter
     duration: bool  # True if the CSV value is a H:MM duration (converted to hours)
     impute: str | None  # 'last' to fill missing values with the last known value (by date)
@@ -174,6 +175,75 @@ class Field:
         return self.create_unknown_fields or bool(self.value_fields)
 
 
+@dataclass(frozen=True)
+class Range:
+    """Range of numbers, used for filters. Also used for single values (low == high) and limits (one infinite end)."""
+    low: float = -math.inf
+    high: float = math.inf
+    include_low: bool = True
+    include_high: bool = True
+
+    number_pattern = r'[+-]?(?:\d+\.?\d*|\.\d+)'
+
+    @classmethod
+    def parse(cls, value: float | str) -> 'Range | None':
+        """Parse a number, range (min-max, inclusive), or limit (>, >=, <, or <= prefix). Returns None if invalid."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return cls(value, value) if math.isfinite(value) else None
+        if not isinstance(value, str):
+            return None
+        if match := re.fullmatch(rf'\s*({cls.number_pattern})\s*(?:-\s*({cls.number_pattern})\s*)?', value):
+            low = float(match[1])
+            high = low if match[2] is None else float(match[2])
+            return cls(low, high) if low <= high else None
+        if match := re.fullmatch(rf'\s*([<>])(=?)\s*({cls.number_pattern})\s*', value):
+            limit, inclusive = float(match[3]), bool(match[2])
+            return cls(low=limit, include_low=inclusive) if match[1] == '>' else cls(high=limit, include_high=inclusive)
+        return None
+
+    def matches(self, values: pd.Series) -> pd.Series:
+        """Missing values never match."""
+        return ((values >= self.low if self.include_low else values > self.low)
+                & (values <= self.high if self.include_high else values < self.high))
+
+
+@dataclass(frozen=True)
+class Filter:
+    """
+    Field-based filter. A value is included if it matches any of includes and none of excludes, which contain
+    ranges (or string codes for encoded fields), None for missing values, or '*' for all values (including missing).
+    """
+    field: Field
+    value: float | str | list  # configured value
+    includes: tuple[Range | str | None, ...]
+    excludes: tuple[Range | str, ...]
+
+    def matches(self, values: pd.Series) -> pd.Series:
+        return self._matches_any(values, self.includes) & ~self._matches_any(values, self.excludes)
+
+    @staticmethod
+    def _matches_any(values: pd.Series, items: tuple[Range | str | None, ...]) -> pd.Series:
+        matches = pd.Series(False, index=values.index)
+        for item in items:
+            if item == WILDCARD:
+                matches |= True
+            elif item is None:
+                matches |= values.isna()
+            elif isinstance(item, Range):
+                matches |= item.matches(values)
+            else:
+                matches |= values.isin([item])
+        return matches
+
+    @property
+    def bounds(self) -> tuple[float, float]:
+        """Lowest and highest included numbers (infinite if there is no limit), ignoring excludes."""
+        ranges = [item if isinstance(item, Range) else Range() for item in self.includes if item is not None]
+        return min((r.low for r in ranges), default=-math.inf), max((r.high for r in ranges), default=math.inf)
+
+
 class Regression:
     def __init__(self, config_filename: str):
         with open(config_filename, 'r') as file:
@@ -214,7 +284,7 @@ class Regression:
 
         # fields to read and validate: active fields, encoded fields used to create value fields, and filter fields
         # (which don't need to be x or y fields)
-        self.filter_fields = list(dict.fromkeys(field for field, _, _, _ in self.filters))
+        self.filter_fields = list(dict.fromkeys(field_filter.field for field_filter in self.filters))
         self.loaded_fields = list(dict.fromkeys(self.enabled_fields + self.encoded_fields + self.filter_fields))
 
         # CSV column -> field key, starting with required fields
@@ -373,8 +443,8 @@ class Regression:
             self.last_pressure = self._to_valid_pressure(self.df['Pressure'].iloc[-1])
 
         # filter by config, in config order (Pressure filters apply to true values)
-        for field, config_key, kind, value in self.filters:
-            self._apply_filter(field, config_key, kind, value)
+        for field_filter in self.filters:
+            self._apply_filter(field_filter)
 
         # convert to valid pressures after filtering
         self._convert_pressures()
@@ -392,32 +462,7 @@ class Regression:
         self._log_unused_fields()
         self._disable_single_value_fields()
 
-        # only applied filters (ignored if Pressure is disabled)
-        filter_values = {config_key: value for _, config_key, _, value in self.filters}
-        if filter_values.get('min_pressure'):
-            self.min_pressure: float = self._to_valid_pressure(filter_values.get('min_pressure'))
-            if self.last_pressure is not None and self.last_pressure < self.min_pressure:
-                self._log(f"Last pressure ({self._pressure_string(self.last_pressure)}) below 'min_pressure' "
-                          f"({self._pressure_string(self.min_pressure)})")
-                self.last_pressure = None
-        elif self.last_pressure:
-            self.min_pressure: float = min(self.last_pressure, self.df['Pressure'].min())
-        else:
-            self.min_pressure: float = self.df['Pressure'].min()
-        if filter_values.get('max_pressure'):
-            self.max_pressure: float = self._to_valid_pressure(filter_values.get('max_pressure'))
-            if self.last_pressure is not None and self.last_pressure > self.max_pressure:
-                self._log(f"Last pressure ({self._pressure_string(self.last_pressure)}) above 'max_pressure' "
-                          f"({self._pressure_string(self.max_pressure)})")
-                self.last_pressure = None
-        elif self.last_pressure:
-            self.max_pressure: float = max(self.last_pressure, self.df['Pressure'].max())
-        else:
-            self.max_pressure: float = self.df['Pressure'].max()
-
-        num_pressures = int(round((self.max_pressure - self.min_pressure) / self.pressure_size)) + 1
-        self.valid_pressures = [self._to_valid_pressure(self.min_pressure + i * self.pressure_size)
-                                for i in range(num_pressures)]
+        self._set_valid_pressures()
 
         self.center_pressure = (self.min_pressure + self.max_pressure) / 2
 
@@ -433,6 +478,40 @@ class Regression:
                 # noinspection PyTypeChecker
                 self.dropped_date: str = self.df.at[self.df.index[0], 'Date']
                 self.df_tomorrow = self.df.iloc[1:]
+
+    def _set_valid_pressures(self):
+        """
+        Set valid pressures (including the first and last as min and max pressure), from the Pressure filter if it has
+        limits, otherwise from the data and last pressure. Pressures not included by the filter are never valid,
+        unless a remaining true pressure was converted to it. Clears last pressure if it isn't valid.
+        """
+        # not set if Pressure is disabled
+        pressure_filter = next((f for f in self.filters if f.field.key == 'Pressure'), None)
+        low, high = pressure_filter.bounds if pressure_filter else (-math.inf, math.inf)
+        pressures = self.df['Pressure']
+
+        def get_allowed(values: list[float]) -> list[float]:
+            if not pressure_filter:
+                return values
+            series = pd.Series(values, dtype=float)
+            return list(series[pressure_filter.matches(series) | series.isin(pressures)])
+
+        if self.last_pressure is not None and not get_allowed([self.last_pressure]):
+            self._log(f"Last pressure ({self._pressure_string(self.last_pressure)}) not included by "
+                      f"'{pressure_filter.field.filter_key}' filter ({pressure_filter.value})")
+            self.last_pressure = None
+
+        known_pressures = [pressures.min(), pressures.max()]
+        if self.last_pressure is not None:
+            known_pressures.append(self.last_pressure)
+        min_pressure = self._to_valid_pressure(low) if math.isfinite(low) else min(known_pressures)
+        max_pressure = self._to_valid_pressure(high) if math.isfinite(high) else max(known_pressures)
+
+        num_pressures = int(round((max_pressure - min_pressure) / self.pressure_size)) + 1
+        self.valid_pressures = get_allowed([self._to_valid_pressure(min_pressure + i * self.pressure_size)
+                                            for i in range(num_pressures)])
+        self.min_pressure: float = self.valid_pressures[0]
+        self.max_pressure: float = self.valid_pressures[-1]
 
     def _set_enabled_fields(self, enabled_fields: list[Field]):
         self.enabled_fields = enabled_fields
@@ -650,8 +729,8 @@ class Regression:
         # priority is:
         # 1 - last pressure if either min or max and count is 0 (implying data was invalid, to avoid pressure "falling off")
         # 2 - dropped pressure if either min or max and new count will be 0 (to avoid pressure "falling off")
-        # 3 - min pressure if count is 0 (will be able to remove min_pressure config)
-        # 4 - max pressure if count is 0 (will be able to remove max_pressure config)
+        # 3 - min pressure if count is 0 (will be able to remove lower limit from pressure filter)
+        # 4 - max pressure if count is 0 (will be able to remove upper limit from pressure filter)
         # 5 - select lowest adjusted weight
         #     - base weight is count (or total usage scaled to 1.0/night average if weighted by usage)
         #     - subtract last_pressure_boost for most recent pressure
@@ -670,7 +749,7 @@ class Regression:
             return pr is not None and pr in extreme_pressures and pressure_counts.get(pr, 0) == 0
 
         # extreme pressure with zero count will always be prioritized, but last pressure or dropped pressure
-        # may not be locked with min_pressure or max_pressure config (only matters if both extreme counts are zero)
+        # may not be locked with the pressure filter (only matters if both extreme counts are zero)
         next_pressure = best_score = float('inf')
         if is_zero_extreme(self.last_pressure):
             next_pressure = self.last_pressure
@@ -760,8 +839,8 @@ class Regression:
     def _to_valid_pressure(self, pressure, offset: float | None = None):
         """
         Convert a pressure (scalar or Series) to the nearest valid pressure (offset plus an integer multiple of
-        size). Uses the configured offset by default. Ties round up; the small epsilon keeps float error (e.g. 7.3 / 0.2 = 36.4999...) from deciding ties.
-        The result is rounded so equal buckets compare equal.
+        size). Uses the configured offset by default. Ties round up; the small epsilon keeps float error
+        (e.g. 7.3 / 0.2 = 36.4999...) from deciding ties. The result is rounded so equal buckets compare equal.
         """
         if offset is None:
             offset = self.pressure_offset
@@ -894,98 +973,96 @@ class Regression:
     # filter config keys that aren't field-based
     special_filters = {'max_days', 'min_date', 'max_date', 'allow_apap'}
 
-    # [filter_key] value that includes all values (no filtering, only ignores the exclusion code)
-    include_all = WILDCARD
-
-    def _parse_filters(self, filter_config: dict) -> list[tuple[Field, str, str, float | str | list]]:
+    def _parse_filters(self, filter_config: dict) -> list[Filter]:
         """
-        Parse field-based filters: min_[filter_key] and max_[filter_key] (inclusive), and [filter_key] (a single
-        value, a list of values, or '*' for all values). Every key must match a field (even if unset) so typos are
-        caught, but filters on disabled fields are otherwise ignored. Lists for optional fields may include None to
-        match missing values. Values for encoded fields are converted to strings.
-        Returns (field, config_key, kind, value) for each filter that is set, in config order.
+        Parse field-based filters ([filter_key]: value or list of values). Every key must match a field (even if unset)
+        so typos are caught, but filters on disabled fields are otherwise ignored.
+        Returns each filter that is set, in config order.
         """
         fields_by_filter_key: dict[str, list[Field]] = {}
         for field in self.all_fields:
             fields_by_filter_key.setdefault(field.filter_key, []).append(field)
 
-        def is_number(v) -> bool:
-            return isinstance(v, (int, float)) and not isinstance(v, bool)
-
         filters = []
-        for config_key, value in (filter_config or {}).items():
-            if config_key in self.special_filters:
+        for filter_key, value in (filter_config or {}).items():
+            if filter_key in self.special_filters:
                 continue
-
-            filter_key = config_key
-            kind = 'eq'
-            for prefix in ('min_', 'max_'):
-                # prefer the exact filter_key if a field's filter_key starts with min_/max_
-                if config_key.startswith(prefix) and config_key not in fields_by_filter_key:
-                    filter_key = config_key[len(prefix):]
-                    kind = prefix[:-1]
 
             matches = fields_by_filter_key.get(filter_key, [])
             if not matches:
-                self._error(f"Unknown filter '{config_key}': no field with filter_key '{filter_key}'")
+                self._error(f"Unknown filter '{filter_key}': no field with that filter_key")
             matches = [match for match in matches if match.enabled]
             if not matches:
                 if value is not None:
-                    self._log(f"Ignored filter '{config_key}' ({value}): field is disabled")
+                    self._log(f"Ignored filter '{filter_key}' ({value}): field is disabled")
                 continue
             if len(matches) > 1:
-                self._error(f"Ambiguous filter '{config_key}': multiple fields with filter_key '{filter_key}'")
-            field = matches[0]
-
-            if value is None:
-                continue
-            if kind == 'eq':
-                if value != self.include_all:
-                    values = value if isinstance(value, list) else [value]
-                    non_null = [v for v in values if v is not None]
-                    if field.encoded:
-                        # YAML converts unquoted yes, no, on, off, true, and false to booleans
-                        if not values or not all((isinstance(v, str) and v != self.include_all) or is_number(v)
-                                                 for v in non_null):
-                            self._error(f"Filter '{config_key}' must be a string, a list of strings, "
-                                        f"or '{self.include_all}' (quote values like 'yes' or 'no'): {value}")
-                        values = [None if v is None else str(v).strip() for v in values]
-                        value = values if isinstance(value, list) else values[0]
-                    elif not values or not all(is_number(v) for v in non_null):
-                        self._error(f"Filter '{config_key}' must be a number, a list of numbers, "
-                                    f"or '{self.include_all}': {value}")
-                    if len(non_null) != len(values) and not field.optional:
-                        self._error(f"Filter '{config_key}' may only include null if field '{field.key}' "
-                                    f"is optional: {value}")
-            elif field.encoded:
-                self._error(f"Filter '{config_key}' may not use encoded field '{field.key}' "
-                            f"(only '{filter_key}' is supported)")
-            elif field.optional:
-                self._error(f"Filter '{config_key}' may not use optional field '{field.key}' "
-                            f"(only '{filter_key}' is supported)")
-            elif not is_number(value):
-                self._error(f"Filter '{config_key}' must be a number: {value}")
-
-            filters.append((field, config_key, kind, value))
+                self._error(f"Ambiguous filter '{filter_key}': multiple fields with that filter_key")
+            if value is not None:
+                filters.append(self._parse_filter(matches[0], value))
         return filters
 
-    def _apply_filter(self, field: Field, config_key: str, kind: str, value: float | str | list):
-        column = self.df[field.key]
-        if kind == 'min':
-            filtered_df = self.df[column >= value]
-        elif kind == 'max':
-            filtered_df = self.df[column <= value]
-        elif value == self.include_all:
-            filtered_df = self.df  # include all (exclusion code already ignored)
-        elif isinstance(value, list):
-            matches = column.isin([v for v in value if v is not None])
-            if None in value:
-                matches |= column.isna()
-            filtered_df = self.df[matches]
-        else:
-            filtered_df = self.df[column.isin([value])]  # missing values never match
+    def _parse_filter(self, field: Field, value: float | str | list) -> Filter:
+        """
+        Parse a filter value (or list of values). Values for encoded fields are string codes; other values are numbers,
+        ranges, or limits. A '^' prefix excludes the value, and only having exclusions implies '*'.
+        """
+        prefix = f"Filter '{field.filter_key}'"
+        values = value if isinstance(value, list) else [value]
+        if not values:
+            self._error(f'{prefix} may not be an empty list')
 
-        desc = f"for '{config_key}' ({value})"
+        includes = []
+        excludes = []
+        for item in values:
+            if item is None:
+                if not field.optional:
+                    self._error(f"{prefix} may only include null if field '{field.key}' is optional: {value}")
+                includes.append(None)
+                continue
+
+            items = includes
+            if isinstance(item, str):
+                item = item.strip()
+                if item == WILDCARD:
+                    includes.append(WILDCARD)
+                    continue
+                if item.startswith('^'):
+                    items = excludes
+                    item = item[1:].strip()
+
+            if field.encoded:
+                # YAML converts unquoted yes, no, on, off, true, and false to booleans
+                if isinstance(item, bool) or not isinstance(item, (str, int, float)):
+                    self._error(f"{prefix} must be a string or a list of strings (quote values like 'yes' or 'no'): "
+                                f"{value}")
+                parsed = str(item)
+                if parsed in ('', WILDCARD) or parsed[0] in '<>':
+                    self._error(f"{prefix} has an invalid value for encoded field '{field.key}' "
+                                f"(limits are not supported): {value}")
+            else:
+                parsed = Range.parse(item)
+                if parsed is None:
+                    self._error(f"{prefix} must be a number, range (min-max), limit (>, >=, <, or <= prefix), "
+                                f"'{WILDCARD}', or a list of these ('^' prefix to exclude): {value}")
+            items.append(parsed)
+
+        # a list includes values matching any item, so overlapping limits (e.g. ['>=5', '<=6']) would include everything
+        ranges = [item for item in includes if isinstance(item, Range)]
+        for lower in ranges:
+            for upper in ranges:
+                if (lower.high == math.inf and upper.low == -math.inf
+                        and (lower.low < upper.high
+                             or lower.low == upper.high and (lower.include_low or upper.include_high))):
+                    self._error(f"{prefix} has limits that include all values (use a range or exclude values instead, "
+                                f"e.g. '5-6' or ['>=5', '^>6']): {value}")
+
+        return Filter(field, value, tuple(includes or [WILDCARD]), tuple(excludes))
+
+    def _apply_filter(self, field_filter: Filter):
+        field = field_filter.field
+        filtered_df = self.df[field_filter.matches(self.df[field.key])]
+        desc = f"for '{field.filter_key}' ({field_filter.value})"
         if len(self.df) == len(filtered_df):
             self._log(f"Dropped 0 rows {desc}")
         else:

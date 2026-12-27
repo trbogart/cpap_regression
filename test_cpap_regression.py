@@ -212,7 +212,7 @@ class TestValidPressure(unittest.TestCase):
 
 class TestFilters(RegressionTestCase):
     def test_min_and_max_inclusive(self):
-        regression = self.build(filters={'min_leak_rate': 2.0, 'max_leak_rate': 4.0})
+        regression = self.build(filters={'leak_rate': '2.0-4.0'})
         self.assertEqual(list(regression.df['AvgLR']), [2.0, 3.0, 4.0])
 
     def test_single_value(self):
@@ -224,19 +224,19 @@ class TestFilters(RegressionTestCase):
         self.assertEqual(list(regression.df['AvgLR']), [1.0, 4.0])
 
     def test_unset_filter_does_nothing(self):
-        regression = self.build(filters={'min_leak_rate': None})
+        regression = self.build(filters={'leak_rate': None})
         self.assertEqual(len(regression.df), 6)
         self.assertEqual(regression.filters, [])
 
     def test_filters_true_pressure_before_bucketing(self):
         rows = make_rows(3, Pressure=[6.95, 7.05, 7.15])
-        regression = self.build(rows=rows, filters={'min_pressure': 7.0}, pressure_buckets={'size': 0.2})
+        regression = self.build(rows=rows, filters={'pressure': '>=7.0'}, pressure_buckets={'size': 0.2})
         # 6.95 is dropped even though it would round to 7.0; remaining values are converted after filtering
         self.assertEqual(list(regression.df['Pressure']), [7.0, 7.2])
 
     def test_duration_filter(self):
         rows = make_rows(3, Usage=['5:59', '6:00', '8:15'])
-        regression = self.build(rows=rows, filters={'min_usage': 6.0})
+        regression = self.build(rows=rows, filters={'usage': '>=6.0'})
         self.assertEqual(list(regression.df['Usage']), [6.0, 8.25])
 
     def test_include_all(self):
@@ -252,15 +252,78 @@ class TestFilters(RegressionTestCase):
             yaml.safe_load('leak_rate: *')
 
     def test_filters_applied_in_config_order(self):
-        regression = self.build(filters={'max_leak_rate': 4.0, 'min_usage': 7.0})
+        regression = self.build(filters={'leak_rate': '<=4.0', 'usage': '>=7.0'})
         log = self.output
-        self.assertLess(log.index("'max_leak_rate'"), log.index("'min_usage'"))
+        self.assertLess(log.index("'leak_rate'"), log.index("'usage'"))
         self.assertEqual(len(regression.df), 2)
 
     def test_filter_only_field_is_loaded_and_converted(self):
-        regression = self.build(filters={'min_usage': 0})
+        regression = self.build(filters={'usage': '>=0'})
         self.assertFalse(regression._is_field_enabled('Usage'))
         self.assertEqual(regression.df['Usage'].iloc[0], 5.5)
+
+
+class TestFilterStrings(RegressionTestCase):
+    def filtered(self, value, **kwargs) -> list[float]:
+        return list(self.build(filters={'leak_rate': value}, **kwargs).df['AvgLR'])  # 1.0 through 6.0
+
+    def test_values(self):
+        for value, expected in [
+            ('3', [3]), ('2-4', [2, 3, 4]), (' 2.0 - 4 ', [2, 3, 4]), ('3-3', [3]), (['1-2', 5], [1, 2, 5]),
+            ('>4', [5, 6]), ('>=4', [4, 5, 6]), ('<3', [1, 2]), ('<= 3', [1, 2, 3]), (['<2', '>5'], [1, 6]),
+            ('^3', [1, 2, 4, 5, 6]), (['^3', '^5'], [1, 2, 4, 6]), ('^2-5', [1, 6]), ('^>2', [1, 2]),
+            (['2-5', '^3'], [2, 4, 5]), (['^3', '2-5'], [2, 4, 5]), (['>=2', '^>=4'], [2, 3]),
+            ('*', [1, 2, 3, 4, 5, 6]), (['*', '^1'], [2, 3, 4, 5, 6]), (['<3', '>3'], [1, 2, 4, 5, 6]),
+        ]:
+            with self.subTest(value=value):
+                self.assertEqual(self.filtered(value), expected)
+
+    def test_negative_values(self):
+        rows = make_rows(4, AvgLR=[-3, -2, -1, 0.5])
+        for value, expected in [('-2', [-2]), ('-3--2', [-3, -2]), ('-1-.5', [-1, 0.5]), ('>-2', [-1, 0.5])]:
+            with self.subTest(value=value):
+                self.assertEqual(self.filtered(value, rows=rows), expected)
+
+    def test_optional_field(self):
+        rows = make_rows(4, PC=[10, '', 12, 14])
+        for value, expected in [('>10', [3, 4]), ([None, '>12'], [2, 4]), ('^12', [1, 2, 4]), ([None, '^12'], [2])]:
+            with self.subTest(value=value):
+                regression = self.build(rows=rows, filters={'pc': value})
+                self.assertEqual([int(date[-2:]) for date in self.dates(regression)], expected)
+
+    def test_exclusion_ignores_exclusion_code(self):
+        rows = make_rows(3, Excl=['', 'L', 'L'])
+        self.assertEqual(self.filtered('^3', rows=rows), [1, 2])
+
+
+class TestPressureFilterLimits(RegressionTestCase):
+    def valid(self, value, pressures: tuple = (7.0, 7.4, 7.2)) -> list[float]:
+        self.regression = self.build(rows=make_rows(len(pressures), Pressure=pressures), filters={'pressure': value},
+                                     next_pressure={'enabled': True})
+        self.assertEqual(self.regression.min_pressure, self.regression.valid_pressures[0])
+        self.assertEqual(self.regression.max_pressure, self.regression.valid_pressures[-1])
+        return self.regression.valid_pressures
+
+    def test_valid_pressures(self):
+        for value, expected in [
+            (None, [7.0, 7.2, 7.4]), ('*', [7.0, 7.2, 7.4]), ('6.8-7.6', [6.8, 7.0, 7.2, 7.4, 7.6]),
+            ('>=6.8', [6.8, 7.0, 7.2, 7.4]), ('>6.8', [7.0, 7.2, 7.4]), ('<7.8', [7.0, 7.2, 7.4, 7.6]),
+            (['6.8-7.6', '^7.4'], [6.8, 7.0, 7.2, 7.6]), ([7.2, 7.6], [7.2, 7.6]),
+        ]:
+            with self.subTest(value=value):
+                self.assertEqual(self.valid(value), expected)
+                self.assertEqual(self.regression.last_pressure, 7.2)
+
+    def test_last_pressure_not_included(self):
+        for value, expected in [('^7.2', [7.0, 7.2, 7.4]), ('>7.2', [7.4]), ('<=7.0', [7.0])]:
+            with self.subTest(value=value):
+                self.assertEqual(self.valid(value), [p for p in expected if p != 7.2])
+                self.assertIsNone(self.regression.last_pressure)
+                self.assertIn("Last pressure (7.2) not included by 'pressure' filter", self.output)
+
+    def test_converted_pressure_is_valid(self):
+        # 7.05 is included, and converted to 7.0
+        self.assertEqual(self.valid('>7.0', (7.05, 7.2)), [7.0, 7.2])
 
 
 class TestNullFilters(RegressionTestCase):
@@ -289,7 +352,8 @@ class TestEncodedFields(RegressionTestCase):
 
     def test_filter_values(self):
         for value, expected in [('IB', [1, 5]), (['IB', 'XB'], [1, 3, 5]), ([None, 'IB'], [1, 2, 4, 5]),
-                                ([None], [2, 4]), ('*', [1, 2, 3, 4, 5]), (None, [1, 2, 3, 4, 5])]:
+                                ([None], [2, 4]), ('*', [1, 2, 3, 4, 5]), ('^IB', [2, 3, 4]),
+                                (['^IB', '^XB'], [2, 4]), ([None, 'IB', '^IB'], [2, 4]), (None, [1, 2, 3, 4, 5])]:
             with self.subTest(value=value):
                 self.assertEqual(self.filtered_days({'nd': value}), expected)
 
@@ -315,11 +379,13 @@ class TestEncodedFields(RegressionTestCase):
         self.assertEqual(self.filtered_days({'mask': 0}, rows=rows, fields=fields), [1])
 
     def test_invalid_filters(self):
-        for value in ([], ['*'], True, [False, 'IB']):
+        for value in (True, [False, 'IB']):
             with self.subTest(value=value):
                 self.assertBuildFails('must be a string', rows=self.rows, fields=self.fields, filters={'nd': value})
-        self.assertBuildFails("may not use encoded field 'ND'", rows=self.rows, fields=self.fields,
-                              filters={'min_nd': 1})
+        for value in ('>1', '^<=1', '^', ['IB', '^*']):
+            with self.subTest(value=value):
+                self.assertBuildFails("invalid value for encoded field 'ND'", rows=self.rows, fields=self.fields,
+                                      filters={'nd': value})
 
     def test_only_supported_for_filtering(self):
         for option in ('y_field', 'x_field', 'multi_x_field', 'duration'):
@@ -454,7 +520,7 @@ class TestSingleValueFields(RegressionTestCase):
             {'key': 'PC', 'y_field': True, 'optional': True},
             {'key': 'Mask', 'encoded_values': [{'value': 'A'}, {'value': 'B'}, {'value': 'C'}]},
         ]
-        regression = self.build(rows=rows, fields=fields, filters={'max_avglr': 1, 'min_usage': 6})
+        regression = self.build(rows=rows, fields=fields, filters={'avglr': '<=1', 'usage': '>=6'})
         self.assertIn('Fields with only 1 value: Leak (AvgLR) = 0.5, Mask C = 0, PC = missing, Usage = 7.5\n',
                       self.output)
         self.assertEqual(self.output.count('only 1 value'), 1)
@@ -489,7 +555,7 @@ class TestLogUnusedFields(RegressionTestCase):
         self.assertIn('\n\nDisabled fields: EPR, ND, Other\nUnused fields: Leak (AvgLR), Mask B, Usage\n', self.output)
 
     def test_filter_field_is_used(self):
-        self.build(rows=self.rows, fields=self.fields, filters={'min_usage': 1, 'max_avglr': None})
+        self.build(rows=self.rows, fields=self.fields, filters={'usage': '>=1', 'avglr': None})
         self.assertIn('Unused fields: Leak (AvgLR), Mask B\n', self.output)
 
     def test_not_logged_if_none(self):
@@ -524,20 +590,20 @@ class TestDisabledFieldFilters(RegressionTestCase):
         return [{**field, 'enabled': False} if field['key'] == key else field for field in BASE_FIELDS]
 
     def test_filter_ignored(self):
-        regression = self.build(fields=self.disable('AvgLR'), filters={'max_leak_rate': 2.0, 'min_usage': 6.0})
-        self.assertEqual(len(regression.df), 5)  # only min_usage applied
+        regression = self.build(fields=self.disable('AvgLR'), filters={'leak_rate': '<=2.0', 'usage': '>=6.0'})
+        self.assertEqual(len(regression.df), 5)  # only usage applied
         self.assertNotIn('AvgLR', regression.df)
-        self.assertIn("Ignored filter 'max_leak_rate' (2.0): field is disabled", self.output)
+        self.assertIn("Ignored filter 'leak_rate' (<=2.0): field is disabled", self.output)
 
     def test_unset_filter_not_logged(self):
-        self.build(fields=self.disable('AvgLR'), filters={'max_leak_rate': None})
+        self.build(fields=self.disable('AvgLR'), filters={'leak_rate': None})
         self.assertNotIn('Ignored filter', self.output)
 
     def test_column_not_required(self):
         rows = make_rows()
         for row in rows:
             del row['AvgLR']
-        regression = self.build(rows=rows, fields=self.disable('AvgLR'), filters={'max_leak_rate': 2.0})
+        regression = self.build(rows=rows, fields=self.disable('AvgLR'), filters={'leak_rate': '<=2.0'})
         self.assertEqual(len(regression.df), 6)
 
     def test_exclusion_code_still_excludes(self):
@@ -546,16 +612,16 @@ class TestDisabledFieldFilters(RegressionTestCase):
         self.assertEqual(len(regression.df), 2)
 
     def test_optional_and_invalid_values_ignored(self):
-        self.build(fields=self.disable('PC'), filters={'min_pc': 'abc'})
+        self.build(fields=self.disable('PC'), filters={'pc': 'abc'})
 
     def test_pressure_filters_ignored(self):
-        regression = self.build(fields=self.disable('Pressure'), filters={'min_pressure': 7.4, 'max_pressure': 7.6})
+        regression = self.build(fields=self.disable('Pressure'), filters={'pressure': '7.4-7.6'})
         self.assertEqual(len(regression.df), 6)
         self.assertEqual((regression.min_pressure, regression.max_pressure), (7.0, 8.0))
 
     def test_enabled_field_with_same_filter_key_used(self):
         fields = BASE_FIELDS + [{'key': 'Leak', 'filter_key': 'leak_rate', 'enabled': False}]
-        regression = self.build(fields=fields, filters={'max_leak_rate': 2.0})
+        regression = self.build(fields=fields, filters={'leak_rate': '<=2.0'})
         self.assertEqual(list(regression.df['AvgLR']), [1.0, 2.0])
 
 
@@ -567,11 +633,11 @@ class TestExclusionCodes(RegressionTestCase):
         self.assertEqual(len(regression.df), 1)
 
     def test_filter_ignores_exclusion_code(self):
-        regression = self.build(rows=self.rows, filters={'max_leak_rate': 100})
+        regression = self.build(rows=self.rows, filters={'leak_rate': '<=100'})
         self.assertEqual(self.dates(regression), ['2026-01-01', '2026-01-02'])
 
     def test_multiple_filters_ignore_multiple_codes(self):
-        regression = self.build(rows=self.rows, filters={'max_leak_rate': 100, 'min_usage': 0})
+        regression = self.build(rows=self.rows, filters={'leak_rate': '<=100', 'usage': '>=0'})
         # D is never ignored
         self.assertEqual(self.dates(regression), ['2026-01-01', '2026-01-02', '2026-01-03', '2026-01-05'])
 
@@ -589,10 +655,10 @@ class TestExclusionCodes(RegressionTestCase):
 
 class TestFilterValidation(RegressionTestCase):
     def test_unknown_filter(self):
-        self.assertBuildFails("Unknown filter 'max_leakrate'", filters={'max_leakrate': 1})
+        self.assertBuildFails("Unknown filter 'leakrate'", filters={'leakrate': 1})
 
     def test_unknown_filter_even_if_unset(self):
-        self.assertBuildFails("Unknown filter 'min_foo'", filters={'min_foo': None})
+        self.assertBuildFails("Unknown filter 'foo'", filters={'foo': None})
 
     def test_special_filters_are_not_fields(self):
         regression = self.build(filters={'max_days': None, 'min_date': None, 'max_date': None, 'allow_apap': None})
@@ -600,33 +666,33 @@ class TestFilterValidation(RegressionTestCase):
 
     def test_ambiguous_filter(self):
         fields = BASE_FIELDS + [{'key': 'Leak', 'filter_key': 'leak_rate'}]
-        self.assertBuildFails("Ambiguous filter 'max_leak_rate'", fields=fields, filters={'max_leak_rate': 1})
+        self.assertBuildFails("Ambiguous filter 'leak_rate'", fields=fields, filters={'leak_rate': '<=1'})
 
-    def test_optional_field(self):
-        self.assertBuildFails("may not use optional field 'PC'", filters={'min_pc': 1})
-
-    def test_non_numeric_min(self):
-        self.assertBuildFails("must be a number", filters={'min_leak_rate': 'abc'})
-
-    def test_include_all_only_for_values(self):
-        self.assertBuildFails("must be a number", filters={'min_leak_rate': '*'})
+    def test_min_and_max_prefixes_not_supported(self):
+        self.assertBuildFails("Unknown filter 'min_leak_rate'", filters={'min_leak_rate': 1})
 
     def test_invalid_values(self):
-        for value in ([], ['*'], [1, 'a'], 'abc', True):
+        for value in ([1, 'a'], 'abc', True, '', '^', '^*', '^^1', '>', '>abc', '=5', '6-5', '1-2-3', '5-', '6:30'):
             with self.subTest(value=value):
-                self.assertBuildFails('must be a number, a list of numbers', filters={'leak_rate': value})
+                self.assertBuildFails('must be a number, range', filters={'leak_rate': value})
+        self.assertBuildFails('may not be an empty list', filters={'leak_rate': []})
+
+    def test_limits_including_everything(self):
+        for value in (['>=2', '<=4'], ['<4', '>2'], ['>=2', '<2']):
+            with self.subTest(value=value):
+                self.assertBuildFails('limits that include all values', filters={'leak_rate': value})
 
     def test_invalid_data_in_filter_field(self):
         rows = make_rows(3, AvgLR=[1.0, '--', 2.0])
-        self.assertBuildFails("Invalid data in 1 row", rows=rows, filters={'max_leak_rate': 5})
+        self.assertBuildFails("Invalid data in 1 row", rows=rows, filters={'leak_rate': '<=5'})
 
     def test_invalid_duration_in_filter_field(self):
         rows = make_rows(3, Usage=['7:00', '--', '8:00'])
-        self.assertBuildFails("Invalid data in 1 row (33.3%) for Usage:", rows=rows, filters={'min_usage': 1})
+        self.assertBuildFails("Invalid data in 1 row (33.3%) for Usage:", rows=rows, filters={'usage': '>=1'})
 
     def test_invalid_data_in_excluded_row_is_ignored(self):
         rows = make_rows(3, Excl=['', 'D', ''], AvgLR=[1.0, '--', 2.0], Usage=['7:00', '--', '8:00'])
-        regression = self.build(rows=rows, filters={'max_leak_rate': 5, 'min_usage': 1})
+        regression = self.build(rows=rows, filters={'leak_rate': '<=5', 'usage': '>=1'})
         self.assertEqual(len(regression.df), 2)
 
 
@@ -747,7 +813,7 @@ class TestColumns(RegressionTestCase):
 
     def test_bilevel_columns(self):
         regression = self.build(rows=self.bilevel_rows(), fields=self.bilevel_fields,
-                                filters={'min_pressure': 11.1, 'ps': '*'})
+                                filters={'pressure': '>=11.1', 'ps': '*'})
         self.assertEqual(list(regression.df['Pressure']), [11.2, 11.4])
         self.assertEqual(list(regression.df['PS']), [4, 5])
         self.assertEqual(list(regression.df['EPAP']), [7.6, 8.6])  # nearest valid pressures
@@ -758,7 +824,7 @@ class TestColumns(RegressionTestCase):
         for row, ipap, epap, ps in zip(rows, (10.0, 11.3, 12.1), (6.4, 7.3, 7.7), (3.6, 4.0, 4.4)):
             row.update(IPAP=ipap, EPAP=epap, PS=ps)
         # 3.6 would be 4.0 if converted before filtering
-        regression = self.build(rows=rows, fields=self.bilevel_fields, filters={'min_ps': 3.8},
+        regression = self.build(rows=rows, fields=self.bilevel_fields, filters={'ps': '>=3.8'},
                                 pressure_buckets={'size': 1, 'offset': 0.5})
         self.assertEqual(list(regression.df['Pressure']), [11.5, 12.5])
         self.assertEqual(list(regression.df['EPAP']), [7.5, 7.5])
@@ -837,7 +903,7 @@ class TestBlankUsage(RegressionTestCase):
     def test_ignored_before_date_range(self):
         # blank first and last rows, including whitespace and otherwise invalid data
         rows = make_rows(5, Usage=['', '7:00', '7:30', '8:00', ' '], CAI=['', 1, 2, 3, ''])
-        for filters in ({}, {'min_usage': 6}):  # Usage field not loaded / loaded
+        for filters in ({}, {'usage': '>=6'}):  # Usage field not loaded / loaded
             with self.subTest(filters=filters):
                 regression = self.build(rows=rows, filters=filters)
                 self.assertEqual(self.dates(regression), ['2026-01-02', '2026-01-03', '2026-01-04'])
@@ -885,7 +951,7 @@ class TestRepoConfig(unittest.TestCase):
             filters = regression._parse_filters(config['filter'])
         set_keys = {key for key, value in config['filter'].items()
                     if value is not None and key not in Regression.special_filters}
-        self.assertEqual({config_key for _, config_key, _, _ in filters}, set_keys)
+        self.assertEqual({field_filter.field.filter_key for field_filter in filters}, set_keys)
 
 
 if __name__ == '__main__':

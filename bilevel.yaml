@@ -17,23 +17,28 @@ filter:
   min_date:  # optional min date in yyyy-mm-dd format
   max_date:  # optional max date in yyyy-mm-dd format
   max_days:  # optional maximum number of days to include (applied after min_date and max_date)
-  allow_apap:  # optional, true to allow APAP values (ignores A exclusion code, no corresponding field)
+  allow_apap:  # optional, true to allow APAP/Auto values (ignores A exclusion code, no corresponding field)
 
   # Field-based filters use a field's filter_key (lower-case key by default):
-  # - min_[filter_key] / max_[filter_key]: inclusive min / max
-  # - [filter_key]: a single value, a list of values, or '*' to include all values (quotes required)
-  #     For optional fields, use ~ (null) in a list to include missing values, e.g. [~, IB], or [~] for only missing.
-  #     A blank filter is not applied.
-  # Filter fields must be defined in fields. Optional and encoded fields don't support min_ and max_ filters.
+  # [filter_key]: a single value or a list of values. Quotes are required for values starting with *, >, or <.
+  # - number (or string code for encoded fields), e.g. 5.8 or N30i
+  # - 'min-max': inclusive range, e.g. '5.0-6.0' (not supported for encoded fields)
+  # - '>n', '>=n', '<n', '<=n': limit (not supported for encoded fields)
+  # - ~ (null): missing values, only for optional fields, e.g. [~, IB]. Must be in a list, e.g. [~] for only missing.
+  # - '*': all values, including missing
+  # - '^' prefix: exclude a value, range, or limit, e.g. '^N30i'. Only having exclusions implies '*'.
+  # Lists include rows that match any of the inclusions and none of the exclusions, e.g. ['5.0-6.0', '^5.8'] or
+  # ['>=5', '^>=6']. A blank filter is not applied.
+  # Filter fields must be defined in fields.
   # Filters on disabled fields are ignored (including their exclusion_code, so rows with that code are excluded).
   # Setting a filter on a field with an exclusion_code ignores that code in the Excl column.
   # Columns are not filtered by default, but rows may still be excluded by an exclusion code.
   # Use '*' to include all values, regardless of whether there is a corresponding exclusion code.
   # Filters are applied in the order listed.
-  min_pressure:  # optional min Pressure/IPAP
-  max_pressure:  # optional max Pressure/IPAP
-  max_leak_rate: 0.5  # optional max AvgLR (L/min), L exclusion code
-  min_usage: 6.0 # optional min Usage (hrs), U exclusion code
+  leak_rate: '<=0.5' # optional max AvgLR (L/min), L exclusion code
+  usage: '>6.0' # optional min Usage (hrs), U exclusion code
+  pressure:  # optional allowed Pressure/IPAP value(s)
+  epap:  # optional allowed EPAP value(s)
   ps:  # optional allowed PS/EPR value(s), E exclusion code (not used with bilevel)
   cc:  # optional allowed cervical collar value(s), no exclusion code
   ns:  # optional allowed night shift value(s), no exclusion code
